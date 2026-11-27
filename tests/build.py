@@ -27,7 +27,8 @@ def main():
         elf = BUILD / f"{name}.elf"
         binary = BIN / f"{name}.bin"
         try:
-            run([ASSEMBLER, "-march=rv32i", "-mabi=ilp32", "-o", str(obj), str(source)])
+            run([ASSEMBLER, "-march=rv32ima_zicsr", "-mabi=ilp32", "-o", str(obj),
+                 str(source)])
             run([LINKER, "-m", "elf32lriscv", "--no-relax", "-T", str(LINKER_SCRIPT),
                  "-o", str(elf), str(obj)])
             run([OBJCOPY, "-O", "binary", str(elf), str(binary)])

@@ -9,6 +9,9 @@ CASES = (
     ("hello", b"Hello RISC-V\n", 0),
     ("isa", b"ISA PASS\n", 0),
     ("full", b"RV32I FULL PASS\n", 0),
+    ("m_ext", b"M EXT PASS\n", 0),
+    ("a_ext", b"A EXT PASS\n", 0),
+    ("priv", b"PRIV PASS\n", 0),
     ("char", b"RV\n", 0),
 )
 

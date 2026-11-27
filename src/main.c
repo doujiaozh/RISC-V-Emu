@@ -193,8 +193,10 @@ int main(int argc, char **argv)
 
     if (stats) {
         (void)fprintf(stderr, "rv32emu: instructions=%llu pc=0x%08" PRIx32
-                              " exit=%d\n",
-                      (unsigned long long)cpu.instructions, cpu.pc, cpu.exit_code);
+                              " mode=%c traps=%llu exit=%d\n",
+                      (unsigned long long)cpu.instructions, cpu.pc,
+                      cpu.mode == RV32_MODE_M ? 'M' : 'U',
+                      (unsigned long long)cpu.traps, cpu.exit_code);
     }
 
     rv32_cpu_destroy(&cpu);

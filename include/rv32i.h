@@ -12,11 +12,38 @@
 #define RV32I_MAX_STEPS_DEFAULT UINT64_C(100000000)
 #define RV32I_ERROR_SIZE 192u
 
+#define RV32_CSR_MSTATUS 0x300u
+#define RV32_CSR_MTVEC 0x305u
+#define RV32_CSR_MEPC 0x341u
+#define RV32_CSR_MCAUSE 0x342u
+
+#define RV32_MSTATUS_MIE 0x00000008u
+#define RV32_MSTATUS_MPIE 0x00000080u
+#define RV32_MSTATUS_MPP 0x00001800u
+#define RV32_MSTATUS_MPP_SHIFT 11u
+#define RV32_MSTATUS_WRITABLE (RV32_MSTATUS_MIE | RV32_MSTATUS_MPIE | RV32_MSTATUS_MPP)
+
+#define RV32_CAUSE_INST_MISALIGNED 0u
+#define RV32_CAUSE_INST_ACCESS 1u
+#define RV32_CAUSE_ILLEGAL_INSTRUCTION 2u
+#define RV32_CAUSE_BREAKPOINT 3u
+#define RV32_CAUSE_LOAD_MISALIGNED 4u
+#define RV32_CAUSE_LOAD_ACCESS 5u
+#define RV32_CAUSE_STORE_MISALIGNED 6u
+#define RV32_CAUSE_STORE_ACCESS 7u
+#define RV32_CAUSE_ECALL_U 8u
+#define RV32_CAUSE_ECALL_M 11u
+
 typedef enum {
     RV32_STATUS_OK = 0,
     RV32_STATUS_HALT = 1,
     RV32_STATUS_FAULT = 2
 } Rv32Status;
+
+typedef enum {
+    RV32_MODE_U = 0,
+    RV32_MODE_M = 3
+} Rv32Mode;
 
 typedef struct {
     uint8_t *data;
@@ -27,9 +54,17 @@ typedef struct {
     uint32_t x[RV32I_REG_COUNT];
     uint32_t pc;
     uint64_t instructions;
+    uint64_t traps;
     int halted;
     int exit_code;
     int trace;
+    Rv32Mode mode;
+    uint32_t mstatus;
+    uint32_t mtvec;
+    uint32_t mepc;
+    uint32_t mcause;
+    int reservation_valid;
+    uint32_t reservation_address;
     Rv32Memory memory;
     char error[RV32I_ERROR_SIZE];
 } Rv32Cpu;
