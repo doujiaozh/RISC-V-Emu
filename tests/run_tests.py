@@ -12,13 +12,16 @@ CASES = (
     ("m_ext", b"M EXT PASS\n", 0),
     ("a_ext", b"A EXT PASS\n", 0),
     ("priv", b"PRIV PASS\n", 0),
+    ("uart", b"UART OK\n", 0),
+    ("timer", b"TIMER PASS\n", 0),
+    ("sv32", b"SV32 PASS\n", 0),
     ("char", b"RV\n", 0),
 )
 
 
 def run(binary, *extra):
     command = [str(EXE), *extra, str(binary)]
-    return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
 
 
 def main():

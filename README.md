@@ -1,6 +1,6 @@
-# RISC-V RV32IMA Emulator with Privileged Mode
+# RISC-V RV32IMA_Zicsr Emulator with SV32 and MMIO
 
-一个用 C11 实现的 32 位 RISC-V 指令集模拟器。项目从指令编码层面完成取指、译码、执行、访存、CSR 访问与异常陷入，支持 RV32I、M 扩展、A 扩展基础原子指令以及 Zicsr，可在机器模式与用户模式之间切换。
+一个用 C11 实现的 32 位 RISC-V 指令集模拟器。项目从指令编码层面完成取指、译码、执行、虚拟内存转换、MMIO 设备访问与异常及中断陷入，支持 RV32I、M 扩展、A 扩展基础原子指令、Zicsr、SV32 分页、UART 与 CLINT 定时器。
 
 ## 特性
 
@@ -9,10 +9,14 @@
 - A 扩展：LR.W、SC.W 与保留集失效逻辑
 - Zicsr：六种 CSR 读写指令
 - M-mode 与 U-mode 特权级
-- mstatus、mtvec、mepc、mcause 四个核心特权 CSR
-- MRET 返回与 MPP、MIE、MPIE 状态维护
-- 基于 mtvec 和 mepc 的同步异常陷入
-- 4 MiB 平坦内存，小端字节序，边界检查与对齐检查
+- SV32 两级页表、4 KiB 页与 4 MiB 大页
+- 取指、加载、存储全部经过虚拟地址转换
+- 页表 A/D 位硬件更新与缺页异常
+- MMIO UART：发送字符、线路状态寄存器
+- CLINT：mtime、mtimecmp 与机器定时器中断
+- mstatus、mtvec、mepc、mcause、mie、mip、satp 核心 CSR
+- 直接与向量两种中断向量模式
+- 4 MiB 平坦物理内存，小端字节序，边界检查与对齐检查
 - 纯二进制加载器，程序默认加载到 `0x00000000`
 - ECALL 主机调用：打印字符、写标准输出、退出模拟器
 - 单步跟踪、指令统计、陷阱统计、最大指令数保护
@@ -35,18 +39,41 @@
 | 特权 | ECALL, EBREAK, MRET |
 | 内存序 | FENCE, FENCE.I |
 
+## 内存布局
+
+| 区域 | 地址 | 说明 |
+| --- | --- | --- |
+| RAM | `0x00000000` - `0x003FFFFF` | 4 MiB 可读写物理内存 |
+| CLINT | `0x02000000` | mtimecmp 与 mtime |
+| UART | `0x10000000` | THR、RBR、LSR |
+| 初始栈顶 | `0x003FFFF0` | 启动时写入 sp |
+
+## CSR
+
+| 地址 | 名称 | 说明 |
+| --- | --- | --- |
+| `0x180` | satp | SV32 MODE、ASID、根页表 PPN |
+| `0x300` | mstatus | MIE、MPIE、MPP |
+| `0x304` | mie | 机器中断使能，当前实现 MTIE |
+| `0x305` | mtvec | 陷阱向量基址与直接/向量模式 |
+| `0x341` | mepc | 异常或中断指令地址 |
+| `0x342` | mcause | 异常原因或带最高位的中断原因 |
+| `0x344` | mip | 挂起中断，当前实现 MTIP |
+
+U-mode 访问机器级 CSR 或 satp 会触发非法指令异常。CSR 指令支持寄存器与 5 位立即数两种形式。
+
 ## 特权与异常
 
 复位后进入 M-mode。软件通过设置 `mstatus.MPP`、`mepc` 并执行 MRET 切换到 U-mode。
 
 陷入发生时：
 
-1. `mepc` 写入触发异常的指令地址。
-2. `mcause` 写入异常原因。
+1. `mepc` 写入触发异常的指令地址或中断前的下一条指令地址。
+2. `mcause` 写入异常原因；中断原因最高位置 1。
 3. `mstatus.MPP` 记录陷入前特权级，`MPIE` 保存原 `MIE`，随后关闭 `MIE`。
-4. 特权级切换到 M-mode，`pc` 跳转到 `mtvec` 基址。
+4. 特权级切换到 M-mode，`pc` 跳转到 `mtvec` 基址；向量模式中断使用基址加四倍中断号。
 
-当前实现的异常原因：
+异常原因：
 
 | mcause | 含义 |
 | --- | --- |
@@ -59,27 +86,59 @@
 | 6 | 存储地址未对齐 |
 | 7 | 存储访问错误 |
 | 8 | U-mode ECALL |
+| 12 | 指令缺页 |
+| 13 | 加载缺页 |
+| 15 | 存储缺页 |
+
+中断原因：
+
+| mcause | 含义 |
+| --- | --- |
+| `0x80000007` | 机器定时器中断 |
 
 M-mode 下的 ECALL 保留为主机环境调用，以兼容现有裸机程序与测试；U-mode 下的 ECALL 按架构规范触发 `mcause = 8` 的陷入。陷入处理程序运行于 M-mode，可使用主机 ECALL 完成输出和退出。
 
-## CSR
+## SV32 虚拟内存
+
+- `satp.MODE = 0` 为 Bare 模式，虚拟地址等于物理地址。
+- `satp.MODE = 1` 为 SV32，使用两级页表。
+- 根页表物理地址由 `satp.PPN` 左移 12 位得到。
+- 支持 4 KiB 页与 4 MiB 大页。
+- 检查 V、R、W、X、U 权限位。
+- 首次访问自动置位 A 位，存储操作自动置位 D 位。
+- 页表项非法、权限不足或 U 位不匹配触发缺页异常。
+- 页表位于物理 RAM，页表遍历不经过 MMU。
+- 当前模型没有 TLB，每次访问均遍历页表。
+- 当前翻译在 U-mode 生效；M-mode 地址不翻译，未实现 MPRV。
+
+## UART
+
+UART 映射在 `0x10000000`：
+
+| 偏移 | 名称 | 行为 |
+| --- | --- | --- |
+| 0 | THR / RBR | 写入字节输出到终端；读取返回 0，当前无输入源 |
+| 5 | LSR | 读取返回 `0x60`，表示发送保持寄存器与发送器为空 |
+
+程序使用 `SB` 向 `0x10000000` 写入字符，模拟器立即刷新终端输出。
+
+## CLINT 与定时器中断
+
+CLINT 映射在 `0x02000000`：
 
 | 地址 | 名称 | 说明 |
 | --- | --- | --- |
-| `0x300` | mstatus | MIE、MPIE、MPP |
-| `0x305` | mtvec | 陷阱向量基址，支持直接模式与向量模式编码 |
-| `0x341` | mepc | 异常指令地址 |
-| `0x342` | mcause | 异常原因 |
+| `0x02004000` | mtimecmp 低 32 位 | 定时器比较值 |
+| `0x02004004` | mtimecmp 高 32 位 | 定时器比较值 |
+| `0x0200BFF8` | mtime 低 32 位 | 定时器计数 |
+| `0x0200BFFC` | mtime 高 32 位 | 定时器计数 |
 
-U-mode 访问机器级 CSR 会触发非法指令异常。CSR 指令支持寄存器与 5 位立即数两种形式。
-
-## A 扩展语义
-
-- `LR.W` 读取字并建立保留集。
-- `SC.W` 仅在保留地址匹配时写入，成功写入 `rd = 0`，失败写入 `rd = 1`。
-- 对保留字的普通 SB、SH、SW 会使保留集失效。
-- SC.W 地址不匹配、未建立保留集或发生陷入时，写入失败。
-- 当前模型为单核，不模拟多 hart 的总线监听，但保留集失效路径完整。
+- mtime 每条成功提交的指令递增 1，行为确定且可复现。
+- mtimecmp 复位值为全 1，避免启动时误触发。
+- mtime 大于等于 mtimecmp 时置位 mip.MTIP。
+- mie.MTIE 与 mip.MTIP 同时为 1 且全局中断允许时触发机器定时器中断。
+- 在 U-mode 中，M-mode 中断不受 mstatus.MIE 限制；在 M-mode 中需要 mstatus.MIE 为 1。
+- 中断处理程序通常写入更大的 mtimecmp 或清除 mie.MTIE 来消除挂起。
 
 ## ECALL 主机 ABI
 
@@ -88,14 +147,6 @@ U-mode 访问机器级 CSR 会触发非法指令异常。CSR 指令支持寄存�
 | 1 | 打印单字节 | a0 = 字符 | a0 = 1 |
 | 64 | 写文件描述符 | a0 = 1 或 2, a1 = 缓冲区, a2 = 长度 | a0 = 写入长度 |
 | 93 | 退出模拟器 | a0 = 退出码 | 进程退出 |
-
-## 内存布局
-
-| 区域 | 起始地址 | 说明 |
-| --- | --- | --- |
-| 程序 | `0x00000000` | 二进制镜像加载位置 |
-| RAM | `0x00000000` - `0x003FFFFF` | 4 MiB 可读写内存 |
-| 初始栈顶 | `0x003FFFF0` | 启动时写入 sp |
 
 ## 构建
 
@@ -116,19 +167,19 @@ make
 ## 运行
 
 ```powershell
-.\build\rv32emu.exe tests\bin\priv.bin
+.\build\rv32emu.exe tests\bin\sv32.bin
 ```
 
 跟踪执行:
 
 ```powershell
-.\build\rv32emu.exe --trace tests\bin\priv.bin
+.\build\rv32emu.exe --trace tests\bin\timer.bin
 ```
 
 统计信息:
 
 ```powershell
-.\build\rv32emu.exe --stats tests\bin\priv.bin
+.\build\rv32emu.exe --stats tests\bin\sv32.bin
 ```
 
 限制最大指令数:
@@ -152,7 +203,10 @@ python tests\run_tests.py
 - `full.bin`: 覆盖 RV32I 全部主要指令类别
 - `m_ext.bin`: 验证八条 M 扩展指令、除零与有符号溢出
 - `a_ext.bin`: 验证 LR.W、SC.W 成功路径、保留集失效与地址不匹配失败
-- `priv.bin`: 验证六种 CSR 指令、四个机器 CSR、M 到 U 切换、ECALL 陷入、U-mode CSR 访问陷入与非法指令陷入
+- `priv.bin`: 验证六种 CSR 指令、机器 CSR、M 到 U 切换、ECALL 陷入、U-mode CSR 访问陷入与非法指令陷入
+- `uart.bin`: 通过 MMIO UART 输出 `UART OK`
+- `timer.bin`: 验证 mtime 递增、mtimecmp、mie、mip、定时器中断与 mcause
+- `sv32.bin`: 验证两级页表、4 KiB 页、非恒等虚拟取指、虚拟地址读写、A/D 位更新与加载缺页异常
 - `char.bin`: 使用单字符系统调用输出 `RV`
 - 最大指令数保护
 
@@ -201,14 +255,18 @@ PASS full: RV32I FULL PASS
 PASS m_ext: M EXT PASS
 PASS a_ext: A EXT PASS
 PASS priv: PRIV PASS
+PASS uart: UART OK
+PASS timer: TIMER PASS
+PASS sv32: SV32 PASS
 PASS char: RV
 PASS guard: step limit enforced
 all tests passed
 ```
 
-priv.bin 调试统计:
+新增功能统计:
 
 ```text
-PRIV PASS
-rv32emu: instructions=129 pc=0x0000019c mode=M traps=4 exit=0
+uart: instructions=47 mode=M traps=0 exit=0
+timer: instructions=100 mode=M traps=1 exit=0
+sv32: instructions=90 mode=M traps=2 exit=0
 ```

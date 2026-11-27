@@ -51,10 +51,12 @@ static Rv32Status set_fault(Rv32Cpu *cpu, const char *format, ...)
     return RV32_STATUS_FAULT;
 }
 
-static Rv32Status raise_trap(Rv32Cpu *cpu, uint32_t cause, uint32_t epc)
+static Rv32Status raise_trap_common(Rv32Cpu *cpu, uint32_t cause, uint32_t epc,
+                                    int interrupt)
 {
     uint32_t status = cpu->mstatus;
     uint32_t previous_mode = (uint32_t)cpu->mode;
+    uint32_t target = cpu->mtvec & ~UINT32_C(0x3);
 
     status = (status & ~RV32_MSTATUS_MPP) | (previous_mode << RV32_MSTATUS_MPP_SHIFT);
     if ((status & RV32_MSTATUS_MIE) != 0u) {
@@ -65,19 +67,32 @@ static Rv32Status raise_trap(Rv32Cpu *cpu, uint32_t cause, uint32_t epc)
     status &= ~RV32_MSTATUS_MIE;
     cpu->mstatus = status & RV32_MSTATUS_WRITABLE;
     cpu->mepc = epc & ~UINT32_C(0x3);
-    cpu->mcause = cause;
+    cpu->mcause = cause | (interrupt ? RV32_MCAUSE_INTERRUPT : 0u);
     cpu->mode = RV32_MODE_M;
-    cpu->pc = cpu->mtvec & ~UINT32_C(0x3);
+    if (interrupt && (cpu->mtvec & UINT32_C(0x3)) == 1u) {
+        target += 4u * (cause & UINT32_C(0x1f));
+    }
+    cpu->pc = target;
     cpu->reservation_valid = 0;
     cpu->traps += 1u;
 
     if (cpu->trace) {
-        (void)fprintf(stderr, "trap cause=%" PRIu32 " epc=0x%08" PRIx32
+        (void)fprintf(stderr, "trap cause=0x%08" PRIx32 " epc=0x%08" PRIx32
                               " target=0x%08" PRIx32 "\n",
-                      cause, epc, cpu->pc);
+                      cpu->mcause, epc, cpu->pc);
     }
 
     return RV32_STATUS_OK;
+}
+
+static Rv32Status raise_trap(Rv32Cpu *cpu, uint32_t cause, uint32_t epc)
+{
+    return raise_trap_common(cpu, cause, epc, 0);
+}
+
+static Rv32Status raise_interrupt(Rv32Cpu *cpu, uint32_t cause)
+{
+    return raise_trap_common(cpu, cause, cpu->pc, 1);
 }
 
 static Rv32Status illegal_instruction(Rv32Cpu *cpu, uint32_t current_pc)
@@ -85,7 +100,7 @@ static Rv32Status illegal_instruction(Rv32Cpu *cpu, uint32_t current_pc)
     return raise_trap(cpu, RV32_CAUSE_ILLEGAL_INSTRUCTION, current_pc);
 }
 
-static void invalidate_reservation(Rv32Cpu *cpu, uint32_t address, uint32_t size)
+static void invalidate_reservation(Rv32Cpu *cpu, uint64_t address, uint32_t size)
 {
     uint64_t store_start;
     uint64_t store_end;
@@ -96,9 +111,9 @@ static void invalidate_reservation(Rv32Cpu *cpu, uint32_t address, uint32_t size
         return;
     }
 
-    store_start = (uint64_t)address;
+    store_start = address;
     store_end = store_start + (uint64_t)size;
-    reserved_start = (uint64_t)cpu->reservation_address;
+    reserved_start = cpu->reservation_address;
     reserved_end = reserved_start + UINT64_C(4);
 
     if (store_start < reserved_end && reserved_start < store_end) {
@@ -106,13 +121,433 @@ static void invalidate_reservation(Rv32Cpu *cpu, uint32_t address, uint32_t size
     }
 }
 
+typedef enum {
+    RV32_ACCESS_FETCH = 0,
+    RV32_ACCESS_LOAD = 1,
+    RV32_ACCESS_STORE = 2
+} Rv32AccessType;
+
+typedef enum {
+    RV32_TRANSLATE_OK = 0,
+    RV32_TRANSLATE_PAGE_FAULT = 1,
+    RV32_TRANSLATE_ACCESS_FAULT = 2
+} Rv32TranslateStatus;
+
+#define RV32_PTE_V 0x001u
+#define RV32_PTE_R 0x002u
+#define RV32_PTE_W 0x004u
+#define RV32_PTE_X 0x008u
+#define RV32_PTE_U 0x010u
+#define RV32_PTE_G 0x020u
+#define RV32_PTE_A 0x040u
+#define RV32_PTE_D 0x080u
+
+static int address_in_range(uint64_t address, uint64_t base, uint64_t size)
+{
+    return address >= base && address - base < size;
+}
+
+static int ram_read8(Rv32Cpu *cpu, uint64_t address, uint8_t *value)
+{
+    if (address > (uint64_t)UINT32_MAX) {
+        return -1;
+    }
+    return rv32_memory_read8(&cpu->memory, (uint32_t)address, value);
+}
+
+static int ram_read16(Rv32Cpu *cpu, uint64_t address, uint16_t *value)
+{
+    if (address > (uint64_t)UINT32_MAX) {
+        return -1;
+    }
+    return rv32_memory_read16(&cpu->memory, (uint32_t)address, value);
+}
+
+static int ram_read32(Rv32Cpu *cpu, uint64_t address, uint32_t *value)
+{
+    if (address > (uint64_t)UINT32_MAX) {
+        return -1;
+    }
+    return rv32_memory_read32(&cpu->memory, (uint32_t)address, value);
+}
+
+static int ram_write8(Rv32Cpu *cpu, uint64_t address, uint8_t value)
+{
+    if (address > (uint64_t)UINT32_MAX) {
+        return -1;
+    }
+    return rv32_memory_write8(&cpu->memory, (uint32_t)address, value);
+}
+
+static int ram_write16(Rv32Cpu *cpu, uint64_t address, uint16_t value)
+{
+    if (address > (uint64_t)UINT32_MAX) {
+        return -1;
+    }
+    return rv32_memory_write16(&cpu->memory, (uint32_t)address, value);
+}
+
+static int ram_write32(Rv32Cpu *cpu, uint64_t address, uint32_t value)
+{
+    if (address > (uint64_t)UINT32_MAX) {
+        return -1;
+    }
+    return rv32_memory_write32(&cpu->memory, (uint32_t)address, value);
+}
+
+static int uart_read(uint64_t address, uint32_t size, uint32_t *value)
+{
+    uint64_t offset = address - RV32_UART_BASE;
+
+    if (size == 1u) {
+        *value = offset == 5u ? UINT32_C(0x60) : 0u;
+    } else {
+        *value = 0u;
+    }
+    return 0;
+}
+
+static int uart_write(uint64_t address, uint32_t size, uint32_t value)
+{
+    uint64_t offset = address - RV32_UART_BASE;
+
+    if (size == 1u && offset == 0u) {
+        if (fputc((int)(value & UINT32_C(0xff)), stdout) == EOF) {
+            return -1;
+        }
+        (void)fflush(stdout);
+    }
+    return 0;
+}
+
+static int clint_read32(const Rv32Cpu *cpu, uint64_t address, uint32_t *value)
+{
+    uint64_t offset = address - RV32_CLINT_BASE;
+
+    switch (offset) {
+    case 0x4000u:
+        *value = (uint32_t)(cpu->mtimecmp & UINT64_C(0xffffffff));
+        return 0;
+    case 0x4004u:
+        *value = (uint32_t)(cpu->mtimecmp >> 32);
+        return 0;
+    case 0xbff8u:
+        *value = (uint32_t)(cpu->mtime & UINT64_C(0xffffffff));
+        return 0;
+    case 0xbffcu:
+        *value = (uint32_t)(cpu->mtime >> 32);
+        return 0;
+    default:
+        *value = 0u;
+        return 0;
+    }
+}
+
+static int clint_write32(Rv32Cpu *cpu, uint64_t address, uint32_t value)
+{
+    uint64_t offset = address - RV32_CLINT_BASE;
+
+    switch (offset) {
+    case 0x4000u:
+        cpu->mtimecmp = (cpu->mtimecmp & UINT64_C(0xffffffff00000000)) | (uint64_t)value;
+        return 0;
+    case 0x4004u:
+        cpu->mtimecmp = (cpu->mtimecmp & UINT64_C(0x00000000ffffffff)) |
+                        ((uint64_t)value << 32);
+        return 0;
+    case 0xbff8u:
+        cpu->mtime = (cpu->mtime & UINT64_C(0xffffffff00000000)) | (uint64_t)value;
+        return 0;
+    case 0xbffcu:
+        cpu->mtime = (cpu->mtime & UINT64_C(0x00000000ffffffff)) |
+                     ((uint64_t)value << 32);
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+static int read_physical8(Rv32Cpu *cpu, uint64_t address, uint8_t *value)
+{
+    uint32_t word = 0u;
+
+    if (address_in_range(address, RV32_UART_BASE, RV32_UART_SIZE)) {
+        if (uart_read(address, 1u, &word) != 0) {
+            return -1;
+        }
+        *value = (uint8_t)word;
+        return 0;
+    }
+    if (address_in_range(address, RV32_CLINT_BASE, UINT64_C(0x10000))) {
+        uint64_t aligned = address & ~UINT64_C(0x3);
+        uint32_t shift = (uint32_t)(address & UINT64_C(0x3)) * 8u;
+        if (clint_read32(cpu, aligned, &word) != 0) {
+            return -1;
+        }
+        *value = (uint8_t)(word >> shift);
+        return 0;
+    }
+    return ram_read8(cpu, address, value);
+}
+
+static int read_physical16(Rv32Cpu *cpu, uint64_t address, uint16_t *value)
+{
+    uint32_t word = 0u;
+
+    if (address_in_range(address, RV32_UART_BASE, RV32_UART_SIZE)) {
+        if (uart_read(address, 2u, &word) != 0) {
+            return -1;
+        }
+        *value = (uint16_t)word;
+        return 0;
+    }
+    if (address_in_range(address, RV32_CLINT_BASE, UINT64_C(0x10000))) {
+        uint64_t aligned = address & ~UINT64_C(0x3);
+        uint32_t shift = (uint32_t)(address & UINT64_C(0x3)) * 8u;
+        if (clint_read32(cpu, aligned, &word) != 0) {
+            return -1;
+        }
+        *value = (uint16_t)(word >> shift);
+        return 0;
+    }
+    return ram_read16(cpu, address, value);
+}
+
+static int read_physical32(Rv32Cpu *cpu, uint64_t address, uint32_t *value)
+{
+    if (address_in_range(address, RV32_UART_BASE, RV32_UART_SIZE)) {
+        return uart_read(address, 4u, value);
+    }
+    if (address_in_range(address, RV32_CLINT_BASE, UINT64_C(0x10000))) {
+        return clint_read32(cpu, address, value);
+    }
+    return ram_read32(cpu, address, value);
+}
+
+static int write_physical8(Rv32Cpu *cpu, uint64_t address, uint8_t value)
+{
+    uint32_t word = 0u;
+
+    if (address_in_range(address, RV32_UART_BASE, RV32_UART_SIZE)) {
+        return uart_write(address, 1u, (uint32_t)value);
+    }
+    if (address_in_range(address, RV32_CLINT_BASE, UINT64_C(0x10000))) {
+        uint64_t aligned = address & ~UINT64_C(0x3);
+        uint32_t shift = (uint32_t)(address & UINT64_C(0x3)) * 8u;
+        uint32_t mask = UINT32_C(0xff) << shift;
+        if (clint_read32(cpu, aligned, &word) != 0) {
+            return -1;
+        }
+        word = (word & ~mask) | ((uint32_t)value << shift);
+        return clint_write32(cpu, aligned, word);
+    }
+    return ram_write8(cpu, address, value);
+}
+
+static int write_physical16(Rv32Cpu *cpu, uint64_t address, uint16_t value)
+{
+    uint32_t word = 0u;
+
+    if (address_in_range(address, RV32_UART_BASE, RV32_UART_SIZE)) {
+        return 0;
+    }
+    if (address_in_range(address, RV32_CLINT_BASE, UINT64_C(0x10000))) {
+        uint64_t aligned = address & ~UINT64_C(0x3);
+        uint32_t shift = (uint32_t)(address & UINT64_C(0x3)) * 8u;
+        uint32_t mask = UINT32_C(0xffff) << shift;
+        if (clint_read32(cpu, aligned, &word) != 0) {
+            return -1;
+        }
+        word = (word & ~mask) | ((uint32_t)value << shift);
+        return clint_write32(cpu, aligned, word);
+    }
+    return ram_write16(cpu, address, value);
+}
+
+static int write_physical32(Rv32Cpu *cpu, uint64_t address, uint32_t value)
+{
+    if (address_in_range(address, RV32_UART_BASE, RV32_UART_SIZE)) {
+        return uart_write(address, 4u, value);
+    }
+    if (address_in_range(address, RV32_CLINT_BASE, UINT64_C(0x10000))) {
+        return clint_write32(cpu, address, value);
+    }
+    return ram_write32(cpu, address, value);
+}
+
+static void update_timer_interrupt(Rv32Cpu *cpu)
+{
+    if (cpu->mtime >= cpu->mtimecmp) {
+        cpu->mip |= RV32_MIP_MTIP;
+    } else {
+        cpu->mip &= ~RV32_MIP_MTIP;
+    }
+}
+
+static int interrupt_pending(const Rv32Cpu *cpu)
+{
+    if ((cpu->mie & cpu->mip & RV32_MIE_MTIE) == 0u) {
+        return 0;
+    }
+    if (cpu->mode == RV32_MODE_M && (cpu->mstatus & RV32_MSTATUS_MIE) == 0u) {
+        return 0;
+    }
+    return 1;
+}
+
+static Rv32TranslateStatus translate_address(Rv32Cpu *cpu, uint32_t virtual_address,
+                                              Rv32AccessType access,
+                                              uint64_t *physical_address)
+{
+    uint32_t vpn1;
+    uint32_t vpn0;
+    uint32_t offset;
+    uint64_t table;
+    uint64_t pte_address;
+    uint32_t pte;
+    uint32_t ppn;
+
+    if ((cpu->satp & RV32_SATP_MODE) == 0u || cpu->mode != RV32_MODE_U) {
+        *physical_address = (uint64_t)virtual_address;
+        return RV32_TRANSLATE_OK;
+    }
+
+    vpn1 = (virtual_address >> 22) & UINT32_C(0x3ff);
+    vpn0 = (virtual_address >> 12) & UINT32_C(0x3ff);
+    offset = virtual_address & UINT32_C(0xfff);
+    table = ((uint64_t)(cpu->satp & UINT32_C(0x003fffff))) << 12;
+
+    pte_address = table + (uint64_t)vpn1 * 4u;
+    if (ram_read32(cpu, pte_address, &pte) != 0) {
+        return RV32_TRANSLATE_ACCESS_FAULT;
+    }
+    if ((pte & RV32_PTE_V) == 0u) {
+        return RV32_TRANSLATE_PAGE_FAULT;
+    }
+    if ((pte & RV32_PTE_R) == 0u && (pte & RV32_PTE_W) != 0u) {
+        return RV32_TRANSLATE_PAGE_FAULT;
+    }
+
+    if ((pte & (RV32_PTE_R | RV32_PTE_X)) != 0u) {
+        uint32_t updated = pte;
+
+        if ((pte & RV32_PTE_U) == 0u) {
+            return RV32_TRANSLATE_PAGE_FAULT;
+        }
+        if (access == RV32_ACCESS_FETCH && (pte & RV32_PTE_X) == 0u) {
+            return RV32_TRANSLATE_PAGE_FAULT;
+        }
+        if (access == RV32_ACCESS_LOAD && (pte & RV32_PTE_R) == 0u) {
+            return RV32_TRANSLATE_PAGE_FAULT;
+        }
+        if (access == RV32_ACCESS_STORE && (pte & RV32_PTE_W) == 0u) {
+            return RV32_TRANSLATE_PAGE_FAULT;
+        }
+
+        if ((updated & RV32_PTE_A) == 0u) {
+            updated |= RV32_PTE_A;
+        }
+        if (access == RV32_ACCESS_STORE && (updated & RV32_PTE_D) == 0u) {
+            updated |= RV32_PTE_D;
+        }
+        if (updated != pte && ram_write32(cpu, pte_address, updated) != 0) {
+            return RV32_TRANSLATE_ACCESS_FAULT;
+        }
+
+        ppn = (pte >> 10) & UINT32_C(0x3fffff);
+        if ((ppn & UINT32_C(0x3ff)) != 0u) {
+            return RV32_TRANSLATE_PAGE_FAULT;
+        }
+        *physical_address = ((uint64_t)ppn << 12) |
+                            ((uint64_t)vpn0 << 12) | (uint64_t)offset;
+        return RV32_TRANSLATE_OK;
+    }
+
+    table = ((uint64_t)((pte >> 10) & UINT32_C(0x3fffff))) << 12;
+    pte_address = table + (uint64_t)vpn0 * 4u;
+    if (ram_read32(cpu, pte_address, &pte) != 0) {
+        return RV32_TRANSLATE_ACCESS_FAULT;
+    }
+    if ((pte & RV32_PTE_V) == 0u) {
+        return RV32_TRANSLATE_PAGE_FAULT;
+    }
+    if ((pte & RV32_PTE_R) == 0u && (pte & RV32_PTE_W) != 0u) {
+        return RV32_TRANSLATE_PAGE_FAULT;
+    }
+    if ((pte & (RV32_PTE_R | RV32_PTE_X)) == 0u) {
+        return RV32_TRANSLATE_PAGE_FAULT;
+    }
+
+    {
+        uint32_t updated = pte;
+
+        if ((pte & RV32_PTE_U) == 0u) {
+            return RV32_TRANSLATE_PAGE_FAULT;
+        }
+        if (access == RV32_ACCESS_FETCH && (pte & RV32_PTE_X) == 0u) {
+            return RV32_TRANSLATE_PAGE_FAULT;
+        }
+        if (access == RV32_ACCESS_LOAD && (pte & RV32_PTE_R) == 0u) {
+            return RV32_TRANSLATE_PAGE_FAULT;
+        }
+        if (access == RV32_ACCESS_STORE && (pte & RV32_PTE_W) == 0u) {
+            return RV32_TRANSLATE_PAGE_FAULT;
+        }
+        if ((updated & RV32_PTE_A) == 0u) {
+            updated |= RV32_PTE_A;
+        }
+        if (access == RV32_ACCESS_STORE && (updated & RV32_PTE_D) == 0u) {
+            updated |= RV32_PTE_D;
+        }
+        if (updated != pte && ram_write32(cpu, pte_address, updated) != 0) {
+            return RV32_TRANSLATE_ACCESS_FAULT;
+        }
+    }
+
+    ppn = (pte >> 10) & UINT32_C(0x3fffff);
+    *physical_address = ((uint64_t)ppn << 12) | (uint64_t)offset;
+    return RV32_TRANSLATE_OK;
+}
+
+static int translate_or_trap(Rv32Cpu *cpu, uint32_t current_pc,
+                             uint32_t virtual_address, Rv32AccessType access,
+                             uint64_t *physical_address)
+{
+    Rv32TranslateStatus status = translate_address(cpu, virtual_address, access,
+                                                   physical_address);
+    uint32_t page_cause;
+    uint32_t access_cause;
+
+    if (status == RV32_TRANSLATE_OK) {
+        return 0;
+    }
+
+    if (access == RV32_ACCESS_FETCH) {
+        page_cause = RV32_CAUSE_INST_PAGE_FAULT;
+        access_cause = RV32_CAUSE_INST_ACCESS;
+    } else if (access == RV32_ACCESS_LOAD) {
+        page_cause = RV32_CAUSE_LOAD_PAGE_FAULT;
+        access_cause = RV32_CAUSE_LOAD_ACCESS;
+    } else {
+        page_cause = RV32_CAUSE_STORE_PAGE_FAULT;
+        access_cause = RV32_CAUSE_STORE_ACCESS;
+    }
+
+    (void)raise_trap(cpu, status == RV32_TRANSLATE_PAGE_FAULT ? page_cause : access_cause,
+                     current_pc);
+    return 1;
+}
+
 static int csr_supported(uint32_t address)
 {
     switch (address) {
+    case RV32_CSR_SATP:
     case RV32_CSR_MSTATUS:
+    case RV32_CSR_MIE:
     case RV32_CSR_MTVEC:
     case RV32_CSR_MEPC:
     case RV32_CSR_MCAUSE:
+    case RV32_CSR_MIP:
         return 1;
     default:
         return 0;
@@ -122,8 +557,14 @@ static int csr_supported(uint32_t address)
 static int csr_read(const Rv32Cpu *cpu, uint32_t address, uint32_t *value)
 {
     switch (address) {
+    case RV32_CSR_SATP:
+        *value = cpu->satp;
+        return 0;
     case RV32_CSR_MSTATUS:
         *value = cpu->mstatus;
+        return 0;
+    case RV32_CSR_MIE:
+        *value = cpu->mie;
         return 0;
     case RV32_CSR_MTVEC:
         *value = cpu->mtvec;
@@ -134,6 +575,9 @@ static int csr_read(const Rv32Cpu *cpu, uint32_t address, uint32_t *value)
     case RV32_CSR_MCAUSE:
         *value = cpu->mcause;
         return 0;
+    case RV32_CSR_MIP:
+        *value = cpu->mip;
+        return 0;
     default:
         return -1;
     }
@@ -142,6 +586,9 @@ static int csr_read(const Rv32Cpu *cpu, uint32_t address, uint32_t *value)
 static int csr_write(Rv32Cpu *cpu, uint32_t address, uint32_t value)
 {
     switch (address) {
+    case RV32_CSR_SATP:
+        cpu->satp = value & UINT32_C(0x803fffff);
+        return 0;
     case RV32_CSR_MSTATUS: {
         uint32_t mpp = value & RV32_MSTATUS_MPP;
         if (mpp != 0u && mpp != RV32_MSTATUS_MPP) {
@@ -150,6 +597,9 @@ static int csr_write(Rv32Cpu *cpu, uint32_t address, uint32_t value)
         cpu->mstatus = value & RV32_MSTATUS_WRITABLE;
         return 0;
     }
+    case RV32_CSR_MIE:
+        cpu->mie = value;
+        return 0;
     case RV32_CSR_MTVEC: {
         uint32_t base = value & ~UINT32_C(0x3);
         uint32_t mode = value & UINT32_C(0x3);
@@ -164,6 +614,10 @@ static int csr_write(Rv32Cpu *cpu, uint32_t address, uint32_t value)
         return 0;
     case RV32_CSR_MCAUSE:
         cpu->mcause = value;
+        return 0;
+    case RV32_CSR_MIP:
+        cpu->mip = value & ~RV32_MIP_MTIP;
+        update_timer_interrupt(cpu);
         return 0;
     default:
         return -1;
@@ -368,6 +822,7 @@ static Rv32Status execute_atomic(Rv32Cpu *cpu, uint32_t current_pc,
 {
     uint32_t funct5 = (instruction >> 27) & UINT32_C(0x1f);
     uint32_t address = get_register(cpu, rs1);
+    uint64_t physical = 0u;
 
     if (funct3 != 2u) {
         return illegal_instruction(cpu, current_pc);
@@ -381,12 +836,16 @@ static Rv32Status execute_atomic(Rv32Cpu *cpu, uint32_t current_pc,
         if ((address & UINT32_C(0x3)) != 0u) {
             return raise_trap(cpu, RV32_CAUSE_LOAD_MISALIGNED, current_pc);
         }
-        if (rv32_memory_read32(&cpu->memory, address, &value) != 0) {
+        if (translate_or_trap(cpu, current_pc, address, RV32_ACCESS_LOAD,
+                              &physical) != 0) {
+            return RV32_STATUS_OK;
+        }
+        if (read_physical32(cpu, physical, &value) != 0) {
             return raise_trap(cpu, RV32_CAUSE_LOAD_ACCESS, current_pc);
         }
         set_register(cpu, rd, value);
         cpu->reservation_valid = 1;
-        cpu->reservation_address = address;
+        cpu->reservation_address = physical;
         cpu->pc = current_pc + 4u;
         return RV32_STATUS_OK;
     }
@@ -396,10 +855,14 @@ static Rv32Status execute_atomic(Rv32Cpu *cpu, uint32_t current_pc,
         if ((address & UINT32_C(0x3)) != 0u) {
             return raise_trap(cpu, RV32_CAUSE_STORE_MISALIGNED, current_pc);
         }
-        success = cpu->reservation_valid && address == cpu->reservation_address;
+        if (translate_or_trap(cpu, current_pc, address, RV32_ACCESS_STORE,
+                              &physical) != 0) {
+            return RV32_STATUS_OK;
+        }
+        success = cpu->reservation_valid && physical == cpu->reservation_address;
         cpu->reservation_valid = 0;
         if (success) {
-            if (rv32_memory_write32(&cpu->memory, address, get_register(cpu, rs2)) != 0) {
+            if (write_physical32(cpu, physical, get_register(cpu, rs2)) != 0) {
                 return raise_trap(cpu, RV32_CAUSE_STORE_ACCESS, current_pc);
             }
             set_register(cpu, rd, 0u);
@@ -507,13 +970,18 @@ static Rv32Status execute_instruction(Rv32Cpu *cpu, uint32_t current_pc,
     }
     case 0x03u: {
         uint32_t address = get_register(cpu, rs1) + imm_i;
+        uint64_t physical = 0u;
         uint8_t byte = 0u;
         uint16_t half = 0u;
         uint32_t word = 0u;
 
         switch (funct3) {
         case 0u:
-            if (rv32_memory_read8(&cpu->memory, address, &byte) != 0) {
+            if (translate_or_trap(cpu, current_pc, address, RV32_ACCESS_LOAD,
+                                  &physical) != 0) {
+                return RV32_STATUS_OK;
+            }
+            if (read_physical8(cpu, physical, &byte) != 0) {
                 return raise_trap(cpu, RV32_CAUSE_LOAD_ACCESS, current_pc);
             }
             set_register(cpu, rd, sign_extend((uint32_t)byte, 8u));
@@ -522,7 +990,11 @@ static Rv32Status execute_instruction(Rv32Cpu *cpu, uint32_t current_pc,
             if ((address & UINT32_C(0x1)) != 0u) {
                 return raise_trap(cpu, RV32_CAUSE_LOAD_MISALIGNED, current_pc);
             }
-            if (rv32_memory_read16(&cpu->memory, address, &half) != 0) {
+            if (translate_or_trap(cpu, current_pc, address, RV32_ACCESS_LOAD,
+                                  &physical) != 0) {
+                return RV32_STATUS_OK;
+            }
+            if (read_physical16(cpu, physical, &half) != 0) {
                 return raise_trap(cpu, RV32_CAUSE_LOAD_ACCESS, current_pc);
             }
             set_register(cpu, rd, sign_extend((uint32_t)half, 16u));
@@ -531,13 +1003,21 @@ static Rv32Status execute_instruction(Rv32Cpu *cpu, uint32_t current_pc,
             if ((address & UINT32_C(0x3)) != 0u) {
                 return raise_trap(cpu, RV32_CAUSE_LOAD_MISALIGNED, current_pc);
             }
-            if (rv32_memory_read32(&cpu->memory, address, &word) != 0) {
+            if (translate_or_trap(cpu, current_pc, address, RV32_ACCESS_LOAD,
+                                  &physical) != 0) {
+                return RV32_STATUS_OK;
+            }
+            if (read_physical32(cpu, physical, &word) != 0) {
                 return raise_trap(cpu, RV32_CAUSE_LOAD_ACCESS, current_pc);
             }
             set_register(cpu, rd, word);
             break;
         case 4u:
-            if (rv32_memory_read8(&cpu->memory, address, &byte) != 0) {
+            if (translate_or_trap(cpu, current_pc, address, RV32_ACCESS_LOAD,
+                                  &physical) != 0) {
+                return RV32_STATUS_OK;
+            }
+            if (read_physical8(cpu, physical, &byte) != 0) {
                 return raise_trap(cpu, RV32_CAUSE_LOAD_ACCESS, current_pc);
             }
             set_register(cpu, rd, (uint32_t)byte);
@@ -546,7 +1026,11 @@ static Rv32Status execute_instruction(Rv32Cpu *cpu, uint32_t current_pc,
             if ((address & UINT32_C(0x1)) != 0u) {
                 return raise_trap(cpu, RV32_CAUSE_LOAD_MISALIGNED, current_pc);
             }
-            if (rv32_memory_read16(&cpu->memory, address, &half) != 0) {
+            if (translate_or_trap(cpu, current_pc, address, RV32_ACCESS_LOAD,
+                                  &physical) != 0) {
+                return RV32_STATUS_OK;
+            }
+            if (read_physical16(cpu, physical, &half) != 0) {
                 return raise_trap(cpu, RV32_CAUSE_LOAD_ACCESS, current_pc);
             }
             set_register(cpu, rd, (uint32_t)half);
@@ -559,32 +1043,46 @@ static Rv32Status execute_instruction(Rv32Cpu *cpu, uint32_t current_pc,
     }
     case 0x23u: {
         uint32_t address = get_register(cpu, rs1) + imm_s;
+        uint64_t physical = 0u;
         uint32_t value = get_register(cpu, rs2);
 
         switch (funct3) {
         case 0u:
-            if (rv32_memory_write8(&cpu->memory, address, (uint8_t)(value & UINT32_C(0xff))) != 0) {
+            if (translate_or_trap(cpu, current_pc, address, RV32_ACCESS_STORE,
+                                  &physical) != 0) {
+                return RV32_STATUS_OK;
+            }
+            if (write_physical8(cpu, physical, (uint8_t)(value & UINT32_C(0xff))) != 0) {
                 return raise_trap(cpu, RV32_CAUSE_STORE_ACCESS, current_pc);
             }
-            invalidate_reservation(cpu, address, 1u);
+            invalidate_reservation(cpu, physical, 1u);
             break;
         case 1u:
             if ((address & UINT32_C(0x1)) != 0u) {
                 return raise_trap(cpu, RV32_CAUSE_STORE_MISALIGNED, current_pc);
             }
-            if (rv32_memory_write16(&cpu->memory, address, (uint16_t)(value & UINT32_C(0xffff))) != 0) {
+            if (translate_or_trap(cpu, current_pc, address, RV32_ACCESS_STORE,
+                                  &physical) != 0) {
+                return RV32_STATUS_OK;
+            }
+            if (write_physical16(cpu, physical,
+                                 (uint16_t)(value & UINT32_C(0xffff))) != 0) {
                 return raise_trap(cpu, RV32_CAUSE_STORE_ACCESS, current_pc);
             }
-            invalidate_reservation(cpu, address, 2u);
+            invalidate_reservation(cpu, physical, 2u);
             break;
         case 2u:
             if ((address & UINT32_C(0x3)) != 0u) {
                 return raise_trap(cpu, RV32_CAUSE_STORE_MISALIGNED, current_pc);
             }
-            if (rv32_memory_write32(&cpu->memory, address, value) != 0) {
+            if (translate_or_trap(cpu, current_pc, address, RV32_ACCESS_STORE,
+                                  &physical) != 0) {
+                return RV32_STATUS_OK;
+            }
+            if (write_physical32(cpu, physical, value) != 0) {
                 return raise_trap(cpu, RV32_CAUSE_STORE_ACCESS, current_pc);
             }
-            invalidate_reservation(cpu, address, 4u);
+            invalidate_reservation(cpu, physical, 4u);
             break;
         default:
             return illegal_instruction(cpu, current_pc);
@@ -795,6 +1293,11 @@ void rv32_cpu_reset(Rv32Cpu *cpu)
     cpu->mtvec = 0u;
     cpu->mepc = 0u;
     cpu->mcause = 0u;
+    cpu->satp = 0u;
+    cpu->mie = 0u;
+    cpu->mip = 0u;
+    cpu->mtime = 0u;
+    cpu->mtimecmp = UINT64_MAX;
     cpu->reservation_valid = 0;
     cpu->reservation_address = 0u;
     cpu->error[0] = '\0';
@@ -823,6 +1326,7 @@ Rv32Status rv32_cpu_step(Rv32Cpu *cpu)
 {
     uint32_t instruction = 0u;
     uint32_t current_pc;
+    uint64_t physical_pc = 0u;
 
     if (cpu == NULL) {
         return RV32_STATUS_FAULT;
@@ -831,15 +1335,25 @@ Rv32Status rv32_cpu_step(Rv32Cpu *cpu)
         return RV32_STATUS_HALT;
     }
 
+    update_timer_interrupt(cpu);
+    if (interrupt_pending(cpu)) {
+        return raise_interrupt(cpu, RV32_IRQ_M_TIMER);
+    }
+
     current_pc = cpu->pc;
     if ((current_pc & UINT32_C(0x3)) != 0u) {
         return raise_trap(cpu, RV32_CAUSE_INST_MISALIGNED, current_pc);
     }
-    if (rv32_memory_read32(&cpu->memory, current_pc, &instruction) != 0) {
+    if (translate_or_trap(cpu, current_pc, current_pc, RV32_ACCESS_FETCH,
+                          &physical_pc) != 0) {
+        return RV32_STATUS_OK;
+    }
+    if (read_physical32(cpu, physical_pc, &instruction) != 0) {
         return raise_trap(cpu, RV32_CAUSE_INST_ACCESS, current_pc);
     }
 
     cpu->instructions += 1u;
+    cpu->mtime += 1u;
     if (cpu->trace) {
         (void)fprintf(stderr, "pc=0x%08" PRIx32 " instruction=0x%08" PRIx32
                               " mode=%c\n",

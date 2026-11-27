@@ -12,10 +12,13 @@
 #define RV32I_MAX_STEPS_DEFAULT UINT64_C(100000000)
 #define RV32I_ERROR_SIZE 192u
 
+#define RV32_CSR_SATP 0x180u
 #define RV32_CSR_MSTATUS 0x300u
+#define RV32_CSR_MIE 0x304u
 #define RV32_CSR_MTVEC 0x305u
 #define RV32_CSR_MEPC 0x341u
 #define RV32_CSR_MCAUSE 0x342u
+#define RV32_CSR_MIP 0x344u
 
 #define RV32_MSTATUS_MIE 0x00000008u
 #define RV32_MSTATUS_MPIE 0x00000080u
@@ -33,6 +36,21 @@
 #define RV32_CAUSE_STORE_ACCESS 7u
 #define RV32_CAUSE_ECALL_U 8u
 #define RV32_CAUSE_ECALL_M 11u
+#define RV32_CAUSE_INST_PAGE_FAULT 12u
+#define RV32_CAUSE_LOAD_PAGE_FAULT 13u
+#define RV32_CAUSE_STORE_PAGE_FAULT 15u
+
+#define RV32_MIE_MTIE 0x00000080u
+#define RV32_MIP_MTIP 0x00000080u
+#define RV32_IRQ_M_TIMER 7u
+#define RV32_MCAUSE_INTERRUPT 0x80000000u
+#define RV32_SATP_MODE 0x80000000u
+
+#define RV32_UART_BASE UINT64_C(0x10000000)
+#define RV32_UART_SIZE UINT64_C(0x100)
+#define RV32_CLINT_BASE UINT64_C(0x02000000)
+#define RV32_CLINT_MTIMECMP UINT64_C(0x02004000)
+#define RV32_CLINT_MTIME UINT64_C(0x0200BFF8)
 
 typedef enum {
     RV32_STATUS_OK = 0,
@@ -63,8 +81,13 @@ typedef struct {
     uint32_t mtvec;
     uint32_t mepc;
     uint32_t mcause;
+    uint32_t satp;
+    uint32_t mie;
+    uint32_t mip;
+    uint64_t mtime;
+    uint64_t mtimecmp;
     int reservation_valid;
-    uint32_t reservation_address;
+    uint64_t reservation_address;
     Rv32Memory memory;
     char error[RV32I_ERROR_SIZE];
 } Rv32Cpu;
