@@ -161,6 +161,7 @@ int main(int argc, char **argv)
     int trace = 0;
     int stats = 0;
     int interactive = 0;
+    int use_jit = 0;
     int index;
     uint8_t *image;
     size_t image_length = 0u;
@@ -180,6 +181,8 @@ int main(int argc, char **argv)
             stats = 1;
         } else if (strcmp(argv[index], "--interactive") == 0) {
             interactive = 1;
+        } else if (strcmp(argv[index], "--jit") == 0) {
+            use_jit = 1;
         } else if (strcmp(argv[index], "--max-steps") == 0) {
             if (index + 1 >= argc || !parse_u64(argv[index + 1], &max_steps)) {
                 print_usage(argv[0]);
@@ -311,12 +314,21 @@ int main(int argc, char **argv)
         cpu.uart_input_offset = 0u;
     }
 
+    if (use_jit != 0) {
+        (void)rv32_cpu_enable_jit(&cpu);
+    }
+
     while (!cpu.halted) {
         if (interactive) {
             poll_console_input(&cpu);
         }
         status = rv32_cpu_step(&cpu);
         if (status == RV32_STATUS_HALT || status == RV32_STATUS_FAULT) {
+            if (use_jit != 0) {
+                (void)fprintf(stderr, "rv32emu: jit halt trace pc=0x%08x status=%d "
+                                      "insns=%llu\n", cpu.pc, (int)status,
+                              (unsigned long long)cpu.instructions);
+            }
             break;
         }
         if (cpu.instructions >= max_steps) {
@@ -385,6 +397,7 @@ int main(int argc, char **argv)
         cpu.uart_input = NULL;
     }
 
+    rv32_cpu_disable_jit(&cpu);
     rv32_cpu_destroy(&cpu);
     return result;
 }

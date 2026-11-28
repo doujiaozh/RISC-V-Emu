@@ -202,6 +202,11 @@ typedef struct {
     uint64_t reservation_address;
     uint32_t disklabel_seen;
     Rv32Memory memory;
+    void *jit_state;
+    int jit_active;
+    uint64_t jit_blocks;
+    uint64_t jit_executions;
+    uint64_t jit_invalidations;
     char error[RV32I_ERROR_SIZE];
 } Rv32Cpu;
 
@@ -226,6 +231,11 @@ void rv32_cpu_set_pc(Rv32Cpu *cpu, uint32_t pc);
 void rv32_cpu_feed_uart(Rv32Cpu *cpu, uint8_t byte);
 int rv32_cpu_load(Rv32Cpu *cpu, uint32_t address, const uint8_t *image, size_t length);
 Rv32Status rv32_cpu_step(Rv32Cpu *cpu);
+Rv32Status rv32_cpu_interpret(Rv32Cpu *cpu);
 Rv32Status rv32_cpu_run(Rv32Cpu *cpu, uint64_t max_steps);
+int rv32_cpu_enable_jit(Rv32Cpu *cpu);
+void rv32_cpu_disable_jit(Rv32Cpu *cpu);
+void rv32_cpu_invalidate_jit(Rv32Cpu *cpu);
+Rv32Status rv32_cpu_run_jit(Rv32Cpu *cpu, uint64_t max_steps);
 
 #endif

@@ -1,4 +1,5 @@
 #include "rv32i.h"
+#include "jit_internal.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -234,6 +235,7 @@ static int ram_write8(Rv32Cpu *cpu, uint64_t address, uint8_t value)
     if (address > (uint64_t)UINT32_MAX) {
         return -1;
     }
+    rv32_cpu_invalidate_jit(cpu);
     return rv32_memory_write8(&cpu->memory, (uint32_t)address, value);
 }
 
@@ -242,6 +244,7 @@ static int ram_write16(Rv32Cpu *cpu, uint64_t address, uint16_t value)
     if (address > (uint64_t)UINT32_MAX) {
         return -1;
     }
+    rv32_cpu_invalidate_jit(cpu);
     return rv32_memory_write16(&cpu->memory, (uint32_t)address, value);
 }
 
@@ -250,6 +253,7 @@ static int ram_write32(Rv32Cpu *cpu, uint64_t address, uint32_t value)
     if (address > (uint64_t)UINT32_MAX) {
         return -1;
     }
+    rv32_cpu_invalidate_jit(cpu);
     return rv32_memory_write32(&cpu->memory, (uint32_t)address, value);
 }
 
@@ -2147,7 +2151,7 @@ int rv32_cpu_load(Rv32Cpu *cpu, uint32_t address, const uint8_t *image, size_t l
     return 0;
 }
 
-Rv32Status rv32_cpu_step(Rv32Cpu *cpu)
+Rv32Status rv32_cpu_interpret(Rv32Cpu *cpu)
 {
     uint32_t instruction = 0u;
     uint32_t current_pc;
@@ -2242,4 +2246,105 @@ Rv32Status rv32_cpu_run(Rv32Cpu *cpu, uint64_t max_steps)
     }
 
     return RV32_STATUS_HALT;
+}
+
+int rv32_cpu_enable_jit(Rv32Cpu *cpu)
+{
+    Rv32JitHost *host;
+
+    if (cpu == NULL) {
+        return -1;
+    }
+    if (cpu->jit_state != NULL) {
+        cpu->jit_active = 1;
+        return 0;
+    }
+
+    host = rv32_jit_host_create(cpu);
+    if (host == NULL) {
+        cpu->jit_active = 0;
+        return -1;
+    }
+    cpu->jit_state = host;
+    cpu->jit_active = 1;
+    return 0;
+}
+
+void rv32_cpu_disable_jit(Rv32Cpu *cpu)
+{
+    Rv32JitHost *host;
+
+    if (cpu == NULL) {
+        return;
+    }
+    host = (Rv32JitHost *)cpu->jit_state;
+    if (host != NULL) {
+        rv32_jit_host_destroy(host);
+    }
+    cpu->jit_state = NULL;
+    cpu->jit_active = 0;
+}
+
+void rv32_cpu_invalidate_jit(Rv32Cpu *cpu)
+{
+    Rv32JitHost *host;
+
+    if (cpu == NULL || cpu->jit_state == NULL) {
+        return;
+    }
+    host = (Rv32JitHost *)cpu->jit_state;
+    rv32_jit_host_invalidate(host);
+}
+
+Rv32Status rv32_cpu_run_jit(Rv32Cpu *cpu, uint64_t max_steps)
+{
+    Rv32JitHost *host;
+    uint64_t start;
+
+    if (cpu == NULL) {
+        return RV32_STATUS_FAULT;
+    }
+    if (cpu->jit_state == NULL && rv32_cpu_enable_jit(cpu) != 0) {
+        return rv32_cpu_run(cpu, max_steps);
+    }
+
+    host = (Rv32JitHost *)cpu->jit_state;
+    if (host == NULL) {
+        return rv32_cpu_run(cpu, max_steps);
+    }
+
+    start = cpu->instructions;
+    while (!cpu->halted) {
+        Rv32Status status = RV32_STATUS_OK;
+
+        if (cpu->instructions - start >= max_steps) {
+            return set_fault(cpu, "step limit of %llu instructions exceeded",
+                             (unsigned long long)max_steps);
+        }
+        if (rv32_jit_host_step(host, &status) <= 0) {
+            return rv32_cpu_step(cpu);
+        }
+        if (status == RV32_STATUS_FAULT || status == RV32_STATUS_HALT) {
+            return status;
+        }
+    }
+
+    return RV32_STATUS_HALT;
+}
+
+Rv32Status rv32_cpu_step(Rv32Cpu *cpu)
+{
+    if (cpu == NULL) {
+        return RV32_STATUS_FAULT;
+    }
+    if (cpu->jit_active != 0 && cpu->jit_state != NULL) {
+        Rv32JitHost *host = (Rv32JitHost *)cpu->jit_state;
+        Rv32Status status = RV32_STATUS_OK;
+        int stepped = rv32_jit_host_step(host, &status);
+
+        if (stepped > 0) {
+                return status;
+        }
+    }
+    return rv32_cpu_interpret(cpu);
 }
