@@ -234,9 +234,50 @@ RISC-V-Emu/
 ├── tests/build.py
 ├── tests/link.ld
 ├── tests/run_tests.py
+├── tools/zos_boot.py
 ├── build.ps1
 └── Makefile
 ```
+
+## 引导 Z-OS
+
+本模拟器可作为 Z-OS riscv32 移植的启动目标。`tools/zos_boot.py` 会调用
+Z-OS 仓库的构建脚本，把生成的 `build/riscv/zos-riscv.bin` 复制到本仓库的
+`build/zos/z-os-riscv.bin`，然后加载到地址 `0x00000000` 运行并校验输出。
+
+```powershell
+$env:ZOS_ROOT = "D:\Code\zos-riscv-port"
+python tools\zos_boot.py
+```
+
+`ZOS_ROOT` 缺省为本仓库的同级目录 `../Z-OS`。也可通过 Makefile 调用:
+
+```bash
+make zos
+make zos-trace
+```
+
+校验的启动标记:
+
+```text
+Z-OS
+HAL: riscv32 (rv32ima_zicsr)
+Boot: SV32 paging enabled, machine mode
+kernel self-test: uart transmit ready PASS
+kernel self-test: sv32 mode and root page table PASS
+kernel self-test: sv32 kernel identity mapping PASS
+kernel self-test: sv32 user code and data mapping PASS
+kernel self-test: ram read and write PASS
+kernel self-test: context switch preserves state PASS
+kernel self-test: machine timer interrupt PASS
+kernel self-test: no unexpected traps PASS
+z-os: boot banner OK
+z-os: kernel self-test complete
+```
+
+Z-OS 内核通过 MMIO UART (`0x10000000`) 输出，通过 CLINT (`0x02000000`) 配置
+定时器中断，通过 `ecall` 的 a7=93 退出模拟器。SV32 页表在 M-mode 下建立，
+U-mode 下完成用户态代码与数据的虚拟地址访问。
 
 ## 验证结果
 
