@@ -7,14 +7,17 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include <conio.h>
 #include <fcntl.h>
 #include <io.h>
+#include <windows.h>
 #endif
 
 static void print_usage(const char *program)
 {
     (void)fprintf(stderr,
-                  "usage: %s [--trace] [--stats] [--max-steps N] <program.bin>\n",
+                  "usage: %s [--trace] [--stats] [--boot ADDR] [--disk FILE] "
+                  "[--input FILE] [--max-steps N] <program.bin>\n",
                   program);
 }
 
@@ -34,6 +37,25 @@ static int parse_u64(const char *text, uint64_t *value)
     }
 
     *value = (uint64_t)parsed;
+    return 1;
+}
+
+static int parse_u32(const char *text, uint32_t *value)
+{
+    char *end = NULL;
+    unsigned long parsed;
+
+    if (text == NULL || value == NULL || text[0] == '\0') {
+        return 0;
+    }
+
+    errno = 0;
+    parsed = strtoul(text, &end, 0);
+    if (errno != 0 || end == text || *end != '\0' || parsed > 0xfffffffful) {
+        return 0;
+    }
+
+    *value = (uint32_t)parsed;
     return 1;
 }
 
@@ -67,13 +89,6 @@ static uint8_t *read_binary(const char *path, size_t *length)
     if (file_size <= 0L) {
         (void)fclose(file);
         (void)fprintf(stderr, "rv32emu: '%s' is empty or has an invalid size\n", path);
-        return NULL;
-    }
-
-    if ((unsigned long)file_size > (unsigned long)RV32I_MEM_SIZE) {
-        (void)fclose(file);
-        (void)fprintf(stderr, "rv32emu: '%s' exceeds the %lu byte memory limit\n", path,
-                      (unsigned long)RV32I_MEM_SIZE);
         return NULL;
     }
 
@@ -112,12 +127,40 @@ static uint8_t *read_binary(const char *path, size_t *length)
     return buffer;
 }
 
+static void poll_console_input(Rv32Cpu *cpu)
+{
+#ifdef _WIN32
+    while (_kbhit()) {
+        int key = _getch();
+
+        if (key == 0 || key == 224) {
+            (void)_getch();
+            continue;
+        }
+        rv32_cpu_feed_uart(cpu, (uint8_t)(key & 0xff));
+        if (key == '\r') {
+            rv32_cpu_feed_uart(cpu, (uint8_t)'\n');
+        }
+    }
+#else
+    (void)cpu;
+#endif
+}
+
 int main(int argc, char **argv)
 {
     const char *path = NULL;
+    const char *disk_path = NULL;
+    const char *input_path = NULL;
     uint64_t max_steps = RV32I_MAX_STEPS_DEFAULT;
+    uint32_t boot_address = RV32I_PROGRAM_BASE;
+    uint32_t watch_address = 0u;
+    uint32_t probe_address = 0u;
+    uint64_t probe_step = 0u;
+    int boot_address_set = 0;
     int trace = 0;
     int stats = 0;
+    int interactive = 0;
     int index;
     uint8_t *image;
     size_t image_length = 0u;
@@ -135,12 +178,49 @@ int main(int argc, char **argv)
             trace = 1;
         } else if (strcmp(argv[index], "--stats") == 0) {
             stats = 1;
+        } else if (strcmp(argv[index], "--interactive") == 0) {
+            interactive = 1;
         } else if (strcmp(argv[index], "--max-steps") == 0) {
             if (index + 1 >= argc || !parse_u64(argv[index + 1], &max_steps)) {
                 print_usage(argv[0]);
                 return 2;
             }
             index += 1;
+        } else if (strcmp(argv[index], "--boot") == 0) {
+            if (index + 1 >= argc || !parse_u32(argv[index + 1], &boot_address)) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            boot_address_set = 1;
+            index += 1;
+        } else if (strcmp(argv[index], "--disk") == 0) {
+            if (index + 1 >= argc) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            disk_path = argv[index + 1];
+            index += 1;
+        } else if (strcmp(argv[index], "--input") == 0) {
+            if (index + 1 >= argc) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            input_path = argv[index + 1];
+            index += 1;
+        } else if (strcmp(argv[index], "--watch") == 0) {
+            if (index + 1 >= argc || !parse_u32(argv[index + 1], &watch_address)) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            watch_address = watch_address;
+            index += 1;
+        } else if (strcmp(argv[index], "--probe") == 0) {
+            if (index + 2 >= argc || !parse_u32(argv[index + 1], &probe_address) ||
+                !parse_u64(argv[index + 2], &probe_step)) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            index += 2;
         } else if (strcmp(argv[index], "--help") == 0 || strcmp(argv[index], "-h") == 0) {
             print_usage(argv[0]);
             return 0;
@@ -168,21 +248,85 @@ int main(int argc, char **argv)
     }
 
     if (rv32_cpu_init(&cpu, RV32I_MEM_SIZE) != 0) {
-        (void)fprintf(stderr, "rv32emu: %s\n", cpu.error[0] != '\0' ? cpu.error : "initialization failed");
+        (void)fprintf(stderr, "rv32emu: %s\n",
+                      cpu.error[0] != '\0' ? cpu.error : "initialization failed");
         free(image);
         return 2;
     }
 
-    cpu.trace = trace;
-    if (rv32_cpu_load(&cpu, RV32I_PROGRAM_BASE, image, image_length) != 0) {
+    if (rv32_cpu_map_devices(&cpu) != 0) {
         (void)fprintf(stderr, "rv32emu: %s\n", cpu.error);
         rv32_cpu_destroy(&cpu);
         free(image);
         return 2;
     }
 
+    cpu.trace = trace;
+    cpu.watch_address = watch_address;
+    cpu.watch_end = watch_address;
+    cpu.probe_address = probe_address;
+    cpu.probe_step = probe_step;
+    if (!boot_address_set && image_length >= 2u && image[0] == 0x7fu && image[1] == 'E') {
+        boot_address = RV32_HIGH_BASE;
+    }
+    if (rv32_cpu_load(&cpu, boot_address, image, image_length) != 0) {
+        (void)fprintf(stderr, "rv32emu: %s\n", cpu.error);
+        rv32_cpu_destroy(&cpu);
+        free(image);
+        return 2;
+    }
     free(image);
-    status = rv32_cpu_run(&cpu, max_steps);
+
+    if (boot_address_set) {
+        rv32_cpu_set_pc(&cpu, boot_address);
+    }
+
+    if (disk_path != NULL) {
+        size_t disk_length = 0u;
+        uint8_t *disk_image = read_binary(disk_path, &disk_length);
+
+        if (disk_image == NULL) {
+            rv32_cpu_destroy(&cpu);
+            return 2;
+        }
+        if (rv32_cpu_load_disk(&cpu, disk_image, disk_length) != 0) {
+            (void)fprintf(stderr, "rv32emu: %s\n", cpu.error);
+            free(disk_image);
+            rv32_cpu_destroy(&cpu);
+            return 2;
+        }
+        free(disk_image);
+    }
+
+    if (input_path != NULL) {
+        size_t input_length = 0u;
+        uint8_t *input_data = read_binary(input_path, &input_length);
+
+        if (input_data == NULL) {
+            rv32_cpu_destroy(&cpu);
+            return 2;
+        }
+        cpu.uart_input = input_data;
+        cpu.uart_input_length = input_length;
+        cpu.uart_input_offset = 0u;
+    }
+
+    while (!cpu.halted) {
+        if (interactive) {
+            poll_console_input(&cpu);
+        }
+        status = rv32_cpu_step(&cpu);
+        if (status == RV32_STATUS_HALT || status == RV32_STATUS_FAULT) {
+            break;
+        }
+        if (cpu.instructions >= max_steps) {
+            (void)fprintf(stderr, "rv32emu: step limit of %llu instructions exceeded\n",
+                          (unsigned long long)max_steps);
+            status = RV32_STATUS_FAULT;
+            break;
+        }
+    }
+
     if (status == RV32_STATUS_HALT) {
         result = cpu.exit_code & 0xff;
     } else {
@@ -191,12 +335,54 @@ int main(int argc, char **argv)
         result = 1;
     }
 
+    if (trace && cpu.trace_depth > 0u) {
+        size_t position;
+
+        (void)fprintf(stderr, "rv32emu: recent pcs:\n");
+        for (position = 0u; position < cpu.trace_depth; position += 8u) {
+            size_t index;
+            size_t limit = position + 8u < cpu.trace_depth ? position + 8u
+                                                          : cpu.trace_depth;
+            (void)fprintf(stderr, "  ");
+            for (index = position; index < limit; index += 1u) {
+                (void)fprintf(stderr, "0x%08" PRIx32 ":%c ",
+                              cpu.trace_pc[index],
+                              cpu.trace_mode[index] == RV32_MODE_M ? 'M' :
+                              (cpu.trace_mode[index] == RV32_MODE_S ? 'S' : 'U'));
+            }
+            (void)fprintf(stderr, "\n");
+        }
+    }
+
     if (stats) {
         (void)fprintf(stderr, "rv32emu: instructions=%llu pc=0x%08" PRIx32
                               " mode=%c traps=%llu exit=%d\n",
                       (unsigned long long)cpu.instructions, cpu.pc,
-                      cpu.mode == RV32_MODE_M ? 'M' : 'U',
+                      cpu.mode == RV32_MODE_M ? 'M' : (cpu.mode == RV32_MODE_S ? 'S' : 'U'),
                       (unsigned long long)cpu.traps, cpu.exit_code);
+    }
+
+    if (watch_address != 0u) {
+        size_t position;
+
+        (void)fprintf(stderr, "rv32emu: watch hits=%lu\n",
+                      (unsigned long)cpu.watch_hits);
+        for (position = 0u; position < cpu.watch_hits; position += 1u) {
+            (void)fprintf(stderr, "  pc=0x%08" PRIx32 " a0=0x%08" PRIx32 "\n",
+                          cpu.watch_pcs[position], cpu.watch_values[position]);
+        }
+    }
+
+    if (probe_address != 0u) {
+        (void)fprintf(stderr, "rv32emu: probe 0x%08" PRIx32 " at step %llu -> %s0x%08" PRIx32
+                              "\n",
+                      probe_address, (unsigned long long)probe_step,
+                      cpu.probe_valid ? "" : "unavailable ", cpu.probe_value);
+    }
+
+    if (input_path != NULL && cpu.uart_input != NULL) {
+        free((void *)cpu.uart_input);
+        cpu.uart_input = NULL;
     }
 
     rv32_cpu_destroy(&cpu);

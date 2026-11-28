@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 *.o
 *.elf
+xv6/shell-input.txt
+xv6/boot.out
+xv6/boot.err

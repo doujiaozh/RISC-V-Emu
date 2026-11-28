@@ -1,0 +1,75 @@
+diff --git a/Makefile b/Makefile
+index 836c29d..222b77f 100644
+--- a/Makefile
++++ b/Makefile
+@@ -61,7 +61,7 @@ OBJCOPY = $(TOOLPREFIX)objcopy
+ OBJDUMP = $(TOOLPREFIX)objdump
+ 
+ CFLAGS = -Wall -Werror -Wno-unknown-attributes -O -fno-omit-frame-pointer -ggdb -gdwarf-2
+-CFLAGS += -march=rv32gc
++CFLAGS += -march=rv32ima_zicsr
+ CFLAGS += -mabi=ilp32
+ CFLAGS += -MD
+ CFLAGS += -mcmodel=medany
+@@ -92,7 +92,7 @@ $K/kernel: $(OBJS) $K/kernel.ld
+ 	$(OBJDUMP) -t $K/kernel | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $K/kernel.sym
+ 
+ $K/%.o: $K/%.S
+-	$(CC) -march=rv32gc -mabi=ilp32 -g -c -o $@ $<
++	$(CC) -march=rv32ima_zicsr -mabi=ilp32 -g -c -o $@ $<
+ 
+ tags: $(OBJS)
+ 	etags kernel/*.S kernel/*.c
+@@ -120,7 +120,7 @@ $U/_forktest: $U/forktest.o $(ULIB)
+ 	$(OBJDUMP) -S $U/_forktest > $U/forktest.asm
+ 
+ mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h
+-	gcc -Wno-unknown-attributes -I. -o mkfs/mkfs mkfs/mkfs.c
++	gcc -I. -o mkfs/mkfs mkfs/mkfs.c mkfs/compat.c
+ 
+ # Prevent deletion of intermediate files, e.g. cat.o, after first build, so
+ # that disk image changes after first build are persistent until clean.  More
+diff --git a/kernel/memlayout.h b/kernel/memlayout.h
+index 9bc9424..02a4f89 100644
+--- a/kernel/memlayout.h
++++ b/kernel/memlayout.h
+@@ -37,7 +37,7 @@
+ // for use by the kernel and user pages
+ // from physical address 0x80000000 to PHYSTOP.
+ #define KERNBASE 0x80000000L
+-#define PHYSTOP (KERNBASE + 128*1024*1024)
++#define PHYSTOP (KERNBASE + 16*1024*1024)
+ 
+ // map the trampoline page to the highest address,
+ // in both user and kernel space.
+diff --git a/mkfs/mkfs.c b/mkfs/mkfs.c
+index 5f080bc..fec0480 100644
+--- a/mkfs/mkfs.c
++++ b/mkfs/mkfs.c
+@@ -4,6 +4,8 @@
+ #include <string.h>
+ #include <fcntl.h>
+ #include <assert.h>
++extern int mkfs_open_readonly(const char *path);
++extern int mkfs_open_truncate(const char *path, int mode);
+ 
+ #define stat xv6_stat  // avoid clash with host struct stat
+ #include "kernel/types.h"
+@@ -85,7 +87,7 @@ main(int argc, char *argv[])
+   assert((BSIZE % sizeof(struct dinode)) == 0);
+   assert((BSIZE % sizeof(struct dirent)) == 0);
+ 
+-  fsfd = open(argv[1], O_RDWR|O_CREAT|O_TRUNC, 0666);
++  fsfd = mkfs_open_truncate(argv[1], 0666);
+   if(fsfd < 0)
+     die(argv[1]);
+ 
+@@ -137,7 +139,7 @@ main(int argc, char *argv[])
+     
+     assert(index(shortname, '/') == 0);
+ 
+-    if((fd = open(argv[i], 0)) < 0)
++    if((fd = mkfs_open_readonly(argv[i])) < 0)
+       die(argv[i]);
+ 
+     // Skip leading _ in name when writing to file system.

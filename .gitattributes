@@ -1,6 +1,7 @@
 * text=auto
 *.bin binary
 *.exe binary
+*.img binary
 *.s text eol=lf
 *.c text eol=lf
 *.h text eol=lf
