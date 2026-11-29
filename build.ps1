@@ -7,6 +7,11 @@ $compiler = if ($env:CC) { $env:CC } else { "gcc" }
     (Join-Path $root "src\main.c") `
     (Join-Path $root "src\cpu.c") `
     (Join-Path $root "src\memory.c") `
+    (Join-Path $root "src\jit_decode.c") `
+    (Join-Path $root "src\jit_emit.c") `
+    (Join-Path $root "src\jit_host.c") `
+    (Join-Path $root "src\jit_runtime.c") `
+    (Join-Path $root "src\jit_translate.c") `
     -o (Join-Path $build "rv32emu.exe")
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
