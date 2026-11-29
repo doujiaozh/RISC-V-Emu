@@ -163,6 +163,7 @@ void rv32_jit_host_invalidate(Rv32JitHost *host)
 int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
 {
     Rv32Status local_status = RV32_STATUS_OK;
+    uint64_t instructions_before;
     int result;
 
     if (host == NULL) {
@@ -174,6 +175,7 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
 
     refresh_memory(host);
     sync_to_context(host);
+    instructions_before = host->cpu->instructions;
 
     if (host->unsupported_valid != 0 && host->unsupported_pc == host->ctx.pc) {
         uint32_t before = host->cpu->pc;
@@ -209,6 +211,21 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
     result = rv32_jit_execute_block(&host->jit, &host->ctx);
     sync_from_context(host);
 
+    if (host->cpu->instructions > instructions_before) {
+        host->cpu->mtime += host->cpu->instructions - instructions_before;
+        rv32_cpu_tick_devices(host->cpu);
+    }
+
+    if (host->cpu->halted == 0) {
+        int pending = rv32_cpu_pending_interrupt(host->cpu);
+
+        if (pending >= 0) {
+            (void)rv32_cpu_raise_interrupt(host->cpu, (uint32_t)pending);
+            *status = RV32_STATUS_OK;
+            return 1;
+        }
+    }
+
     if (host->pending_flush != 0) {
         host->pending_flush = 0;
         rv32_jit_flush(&host->jit);
@@ -220,6 +237,7 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
         int matched = 0;
 
         host->ctx.flags = 0u;
+        rv32_cpu_invalidate_reservation(host->cpu, store_addr, 4u);
         for (block_index = 0u; block_index < host->jit.block_count;
              block_index += 1u) {
             const Rv32JitBlock *block = &host->jit.blocks[block_index];

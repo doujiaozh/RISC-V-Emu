@@ -63,7 +63,7 @@
 
 #define RV32_SHIFT_SHL 4
 #define RV32_SHIFT_SHR 5
-#define RV32_SHIFT_SAR 15
+#define RV32_SHIFT_SAR 7
 
 #define RV32_RK_ALU 1u
 #define RV32_RK_LOAD 4u

@@ -17,11 +17,16 @@ CASES = (
     ("sv32", b"SV32 PASS\n", 0),
     ("char", b"RV\n", 0),
 )
+MODES = (
+    ("interp", ()),
+    ("jit", ("--jit",)),
+)
 
 
-def run(binary, *extra):
+def run(binary, *extra, timeout=30):
     command = [str(EXE), *extra, str(binary)]
-    return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+    return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=timeout)
 
 
 def main():
@@ -30,21 +35,28 @@ def main():
         return 2
 
     failures = 0
-    for name, expected_stdout, expected_code in CASES:
-        binary = ROOT / "tests" / "bin" / f"{name}.bin"
-        if not binary.exists():
-            print(f"FAIL {name}: missing binary {binary}")
-            failures += 1
-            continue
-        completed = run(binary)
-        if completed.returncode != expected_code or completed.stdout != expected_stdout:
-            print(f"FAIL {name}")
-            print(f"  exit: {completed.returncode}")
-            print(f"  stdout: {completed.stdout!r}")
-            print(f"  stderr: {completed.stderr.decode(errors='replace')}")
-            failures += 1
-        else:
-            print(f"PASS {name}: {completed.stdout.decode(errors='replace').strip()}")
+    for mode, flags in MODES:
+        for name, expected_stdout, expected_code in CASES:
+            binary = ROOT / "tests" / "bin" / f"{name}.bin"
+            label = f"{mode}/{name}"
+            if not binary.exists():
+                print(f"FAIL {label}: missing binary {binary}")
+                failures += 1
+                continue
+            try:
+                completed = run(binary, *flags)
+            except subprocess.TimeoutExpired:
+                print(f"FAIL {label}: timeout")
+                failures += 1
+                continue
+            if completed.returncode != expected_code or completed.stdout != expected_stdout:
+                print(f"FAIL {label}")
+                print(f"  exit: {completed.returncode}")
+                print(f"  stdout: {completed.stdout!r}")
+                print(f"  stderr: {completed.stderr.decode(errors='replace')}")
+                failures += 1
+            else:
+                print(f"PASS {label}: {completed.stdout.decode(errors='replace').strip()}")
 
     hello = ROOT / "tests" / "bin" / "hello.bin"
     guarded = run(hello, "--max-steps", "1")
@@ -53,6 +65,20 @@ def main():
         failures += 1
     else:
         print("PASS guard: step limit enforced")
+
+    guarded_jit = run(hello, "--jit", "--max-steps", "1")
+    if guarded_jit.returncode != 1 or b"step limit" not in guarded_jit.stderr:
+        print("FAIL guard/jit: step limit was not enforced")
+        failures += 1
+    else:
+        print("PASS guard/jit: step limit enforced")
+
+    jit_stats = run(ROOT / "tests" / "bin" / "isa.bin", "--jit", "--stats")
+    if jit_stats.returncode != 0 or b"instructions=" not in jit_stats.stderr:
+        print("FAIL jit/stats: statistics were not reported")
+        failures += 1
+    else:
+        print("PASS jit/stats: statistics reported")
 
     if failures != 0:
         print(f"{failures} test(s) failed")

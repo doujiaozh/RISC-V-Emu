@@ -274,22 +274,15 @@ void rv32_emit_alu_r32_imm32(Rv32XEmit *emit, int opcode, int dst, int32_t value
     rv32_emit_u32(emit, (uint32_t)value);
 }
 
-static void emit_shift_reg(Rv32XEmit *emit, int extended, int group, int reg)
+static void emit_shift_reg(Rv32XEmit *emit, int group, int reg)
 {
-    if (extended != 0) {
-        rv32_emit_u8(emit, UINT32_C(0x0f));
-    }
     emit_rex_if_needed(emit, 0, 0, -1, reg);
     rv32_emit_u8(emit, UINT32_C(0xd3));
     rv32_emit_modrm(emit, 3, group, reg);
 }
 
-static void emit_shift_imm(Rv32XEmit *emit, int extended, int group, int reg,
-                           uint32_t amount)
+static void emit_shift_imm(Rv32XEmit *emit, int group, int reg, uint32_t amount)
 {
-    if (extended != 0) {
-        rv32_emit_u8(emit, UINT32_C(0x0f));
-    }
     emit_rex_if_needed(emit, 0, 0, -1, reg);
     rv32_emit_u8(emit, UINT32_C(0xc1));
     rv32_emit_modrm(emit, 3, group, reg);
@@ -323,20 +316,12 @@ void rv32_emit_test_r32_imm32(Rv32XEmit *emit, int reg, uint32_t value)
 
 void rv32_emit_shift_r32_imm8(Rv32XEmit *emit, int opcode, int reg, uint32_t amount)
 {
-    if (opcode >= 8) {
-        emit_shift_imm(emit, 1, opcode - 8, reg, amount);
-    } else {
-        emit_shift_imm(emit, 0, opcode, reg, amount);
-    }
+    emit_shift_imm(emit, opcode, reg, amount);
 }
 
 void rv32_emit_shift_r32_cl(Rv32XEmit *emit, int opcode, int reg)
 {
-    if (opcode >= 8) {
-        emit_shift_reg(emit, 1, opcode - 8, reg);
-    } else {
-        emit_shift_reg(emit, 0, opcode, reg);
-    }
+    emit_shift_reg(emit, opcode, reg);
 }
 
 void rv32_emit_imul_r32_r32(Rv32XEmit *emit, int dst, int src)

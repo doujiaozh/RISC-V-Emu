@@ -856,7 +856,6 @@ static void update_timer_interrupt(Rv32Cpu *cpu)
     } else {
         cpu->mip &= ~RV32_MIP_MTIP;
     }
-
     if (cpu->mtime >= (uint64_t)cpu->stimecmp) {
         cpu->mip |= RV32_MIP_STIP;
     } else {
@@ -878,8 +877,41 @@ static void update_timer_interrupt(Rv32Cpu *cpu)
     }
 }
 
-static int interrupt_pending(const Rv32Cpu *cpu)
+static int interrupt_pending(const Rv32Cpu *cpu);
+
+void rv32_cpu_tick_devices(Rv32Cpu *cpu)
 {
+    if (cpu == NULL) {
+        return;
+    }
+    update_timer_interrupt(cpu);
+}
+
+void rv32_cpu_invalidate_reservation(Rv32Cpu *cpu, uint64_t address, uint32_t size)
+{
+    if (cpu == NULL) {
+        return;
+    }
+    invalidate_reservation(cpu, address, size);
+}
+
+int rv32_cpu_pending_interrupt(const Rv32Cpu *cpu)
+{
+    if (cpu == NULL) {
+        return -1;
+    }
+    return interrupt_pending(cpu);
+}
+
+int rv32_cpu_raise_interrupt(Rv32Cpu *cpu, uint32_t cause)
+{
+    if (cpu == NULL) {
+        return (int)RV32_STATUS_FAULT;
+    }
+    return (int)raise_interrupt(cpu, cause);
+}
+
+static int interrupt_pending(const Rv32Cpu *cpu){
     uint32_t pending = cpu->mie & cpu->mip;
 
     if ((pending & RV32_MIE_MTIE) != 0u) {

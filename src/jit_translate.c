@@ -825,10 +825,7 @@ static int emit_atomic(Rv32BlockState *state, uint32_t instruction, uint32_t rd,
     (void)rs2;
     (void)rd;
     (void)rs1;
-
-    if (funct5 != 1u && funct5 != 2u && funct5 != 3u) {
-        return 0;
-    }
+    (void)funct5;
 
     rv32_emit_mov_mem_imm32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC, guest_pc);
     rv32_emit_add_mem_imm32_64(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_INSTRUCTIONS,
