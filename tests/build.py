@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -8,9 +9,23 @@ TESTS = ROOT / "tests"
 BUILD = ROOT / "build" / "tests"
 BIN = TESTS / "bin"
 LINKER_SCRIPT = TESTS / "link.ld"
-ASSEMBLER = os.environ.get("RISCV_AS", "riscv-none-elf-as")
-LINKER = os.environ.get("RISCV_LD", "riscv-none-elf-ld")
-OBJCOPY = os.environ.get("RISCV_OBJCOPY", "riscv-none-elf-objcopy")
+PREFIXES = ("riscv-none-elf", "riscv32-unknown-elf", "riscv64-unknown-elf")
+
+
+def find_tool(name):
+    override = os.environ.get(name.upper())
+    if override:
+        return override
+    for prefix in PREFIXES:
+        candidate = shutil.which(f"{prefix}-{name.lower()}")
+        if candidate:
+            return candidate
+    return f"{PREFIXES[0]}-{name.lower()}"
+
+
+ASSEMBLER = find_tool("as")
+LINKER = find_tool("ld")
+OBJCOPY = find_tool("objcopy")
 
 
 def run(command):
