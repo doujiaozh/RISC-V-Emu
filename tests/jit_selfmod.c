@@ -159,7 +159,8 @@ int main(void)
             ok = 0;
         }
         if (ok && cpu.jit_invalidations == 0u) {
-            (void)printf("jit invalidation missing\n");
+            (void)printf("jit invalidation missing target=%08x blocks=%llu\n",
+                         TARGET_PC, (unsigned long long)cpu.jit_blocks);
             ok = 0;
         }
         if (ok && get_word(ram, TARGET_PC) != patch_b) {

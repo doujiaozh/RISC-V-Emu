@@ -117,23 +117,95 @@ static void emit_system_exit(Rv32BlockState *state, uint32_t pc, uint32_t execut
     state->terminated = 1;
 }
 
-static void emit_host_pointer(Rv32BlockState *state, int vaddr_reg,
-                             uint32_t guest_pc, uint32_t executed)
+static void emit_pc_advance(Rv32XEmit *emit, uint32_t guest_pc, uint32_t executed)
+{
+    rv32_emit_mov_mem_imm32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC, guest_pc);
+    rv32_emit_add_mem_imm32_64(emit, RV32_CTX_HOST,
+                               (int32_t)RV32_CTX_INSTRUCTIONS,
+                               executed > 0u ? executed - 1u : 0u);
+}
+
+static void emit_mmio_fallback(Rv32XEmit *emit, uint32_t guest_pc,
+                               uint32_t executed)
+{
+    rv32_emit_mov_mem_imm32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_EXIT,
+                            RV32_JIT_EXIT_MMIO);
+    emit_pc_advance(emit, guest_pc, executed);
+    rv32_emit_mov_r32_imm32(emit, RV32_HOST_RAX, 1u);
+    emit_block_epilogue(emit);
+    rv32_emit_ret(emit);
+}
+
+static void emit_inline_mmio(Rv32BlockState *state, int vaddr_reg, int is_store,
+                             int size, int dest_reg, uint32_t guest_pc,
+                             uint32_t executed)
 {
     Rv32XEmit *emit = &state->emit;
+    int call_label = label_new(state);
+    int done_label = label_new(state);
+    int saved_addr = RV32_HOST_RBX;
+    int saved_value = RV32_HOST_R14;
+
+    rv32_emit_mov_r32_r32(emit, saved_addr, vaddr_reg);
+    if (is_store != 0) {
+        rv32_emit_mov_r32_r32(emit, saved_value, RV32_HOST_R13);
+    }
+    rv32_emit_mov_r64_mem(emit, RV32_HOST_RAX, RV32_CTX_HOST,
+                          (int32_t)RV32_CTX_MMIO_CB);
+    rv32_emit_test_r64_r64(emit, RV32_HOST_RAX, RV32_HOST_RAX);
+    label_jump_if(state, RV32_CC_NE, call_label);
+    emit_mmio_fallback(emit, guest_pc, executed);
+    label_jump(state, done_label);
+
+    label_bind(state, call_label);
+    rv32_emit_sub_rsp_imm32(emit, 40u);
+    rv32_emit_mov_r64_mem(emit, RV32_HOST_RCX, RV32_CTX_HOST,
+                          (int32_t)RV32_CTX_OPAQUE);
+    rv32_emit_mov_r32_r32(emit, RV32_HOST_RDX, saved_addr);
+    rv32_emit_mov_r32_imm32(emit, RV32_HOST_R8, (uint32_t)size);
+    rv32_emit_mov_r32_imm32(emit, RV32_HOST_R9, (uint32_t)is_store);
+    if (is_store != 0) {
+        rv32_emit_mov_mem_r32(emit, RV32_HOST_RSP, 32, saved_value);
+    } else {
+        rv32_emit_mov_mem_imm32(emit, RV32_HOST_RSP, 32, 0u);
+    }
+    rv32_emit_mov_r64_mem(emit, RV32_HOST_RAX, RV32_CTX_HOST,
+                          (int32_t)RV32_CTX_MMIO_CB);
+    rv32_emit_call_reg(emit, RV32_HOST_RAX);
+    rv32_emit_add_rsp_imm32(emit, 40u);
+    rv32_emit_mov_r32_r32(emit, dest_reg, RV32_HOST_RAX);
+
+    label_bind(state, done_label);
+    (void)guest_pc;
+    (void)executed;
+}
+
+static void emit_host_pointer(Rv32BlockState *state, int vaddr_reg, int is_store,
+                             int size, int dest_reg, uint32_t guest_pc,
+                             uint32_t executed, int after_label)
+{
+    Rv32XEmit *emit = &state->emit;
+    int try_high = label_new(state);
     int check_low = label_new(state);
-    int check_ram = label_new(state);
+    int mmio_path = label_new(state);
     int do_access = label_new(state);
 
     rv32_emit_mov_r32_r32(emit, RV32_HOST_R10, vaddr_reg);
-
     rv32_emit_mov_r32_mem(emit, RV32_HOST_R11, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_HIGH_GUEST);
     rv32_emit_test_r32_r32(emit, RV32_HOST_R11, RV32_HOST_R11);
-    label_jump_if(state, RV32_CC_E, check_low);
+    label_jump_if(state, RV32_CC_NE, try_high);
+    label_jump(state, check_low);
 
+    label_bind(state, try_high);
     rv32_emit_cmp_r32_r32(emit, RV32_HOST_R10, RV32_HOST_R11);
     label_jump_if(state, RV32_CC_B, check_low);
+
+    rv32_emit_mov_r32_mem(emit, RV32_HOST_RAX, RV32_CTX_HOST,
+                          (int32_t)RV32_CTX_HIGH_SIZE);
+    rv32_emit_alu_r32_r32(emit, RV32_ALU_ADD, RV32_HOST_RAX, RV32_HOST_R11);
+    rv32_emit_cmp_r32_r32(emit, RV32_HOST_R10, RV32_HOST_RAX);
+    label_jump_if(state, RV32_CC_AE, mmio_path);
 
     rv32_emit_mov_r64_mem(emit, RV32_HOST_R11, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_HIGH_BIAS);
@@ -146,23 +218,19 @@ static void emit_host_pointer(Rv32BlockState *state, int vaddr_reg,
     rv32_emit_mov_r32_mem(emit, RV32_HOST_R11, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_RAM_SIZE);
     rv32_emit_cmp_r32_r32(emit, RV32_HOST_R10, RV32_HOST_R11);
-    label_jump_if(state, RV32_CC_B, check_ram);
+    label_jump_if(state, RV32_CC_AE, mmio_path);
 
-    rv32_emit_mov_mem_imm32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_EXIT,
-                            RV32_JIT_EXIT_MMIO);
-    rv32_emit_mov_mem_imm32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC, guest_pc);
-    rv32_emit_add_mem_imm32_64(emit, RV32_CTX_HOST,
-                               (int32_t)RV32_CTX_INSTRUCTIONS,
-                               executed > 0u ? executed - 1u : 0u);
-    rv32_emit_mov_r32_imm32(emit, RV32_HOST_RAX, 1u);
-    emit_block_epilogue(emit);
-    rv32_emit_ret(emit);
-
-    label_bind(state, check_ram);
+    rv32_emit_mov_r32_r32(emit, RV32_HOST_R10, vaddr_reg);
     rv32_emit_mov_r64_mem(emit, RV32_HOST_R11, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_RAM_BASE);
     rv32_emit_lea_r64_mem_index(emit, RV32_HOST_R10, RV32_HOST_R10, RV32_HOST_R11,
                                 0, 0);
+    label_jump(state, do_access);
+
+    label_bind(state, mmio_path);
+    state->uses_mmio_exit = 1;
+    emit_inline_mmio(state, vaddr_reg, is_store, size, dest_reg, guest_pc, executed);
+    label_jump(state, after_label);
 
     label_bind(state, do_access);
 }
@@ -390,6 +458,7 @@ static int emit_load(Rv32BlockState *state, uint32_t rd, uint32_t rs1,
     Rv32XEmit *emit = &state->emit;
     int size;
     int is_signed;
+    int after_label;
 
     switch (funct3) {
     case 0u:
@@ -419,9 +488,12 @@ static int emit_load(Rv32BlockState *state, uint32_t rd, uint32_t rs1,
     emit_load_gpr(emit, RV32_TMP_A, rs1);
     rv32_emit_alu_r32_imm32(emit, RV32_ALU_ADD, RV32_TMP_A, (int32_t)immediate);
     (void)emit_tlb_probe(state, RV32_TMP_A, RV32_TMP_D);
-    emit_host_pointer(state, RV32_TMP_D, guest_pc, executed);
+    after_label = label_new(state);
+    emit_host_pointer(state, RV32_TMP_D, 0, size, RV32_HOST_R12, guest_pc,
+                      executed, after_label);
     rv32_emit_mov_load_extend(emit, RV32_HOST_R12, RV32_HOST_R10, -1, 0, 0,
                               size, is_signed);
+    label_bind(state, after_label);
     emit_store_gpr(emit, rd, RV32_HOST_R12);
     return 1;
 }
@@ -432,6 +504,7 @@ static int emit_store(Rv32BlockState *state, uint32_t rs1, uint32_t rs2,
 {
     Rv32XEmit *emit = &state->emit;
     int size;
+    int after_label;
 
     switch (funct3) {
     case 0u:
@@ -450,11 +523,15 @@ static int emit_store(Rv32BlockState *state, uint32_t rs1, uint32_t rs2,
     emit_load_gpr(emit, RV32_TMP_A, rs1);
     rv32_emit_alu_r32_imm32(emit, RV32_ALU_ADD, RV32_TMP_A, (int32_t)immediate);
     emit_load_gpr(emit, RV32_HOST_R13, rs2);
+    rv32_emit_mov_r32_r32(emit, RV32_HOST_RBP, RV32_TMP_A);
     (void)emit_tlb_probe(state, RV32_TMP_A, RV32_TMP_D);
-    emit_host_pointer(state, RV32_TMP_D, guest_pc, executed);
-    rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_STORE_ADDR,
-                          RV32_TMP_D);
+    after_label = label_new(state);
+    emit_host_pointer(state, RV32_TMP_D, 1, size, RV32_HOST_R12, guest_pc,
+                      executed, after_label);
     rv32_emit_mov_store_size(emit, RV32_HOST_R10, -1, 0, 0, RV32_HOST_R13, size);
+    label_bind(state, after_label);
+    rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_STORE_ADDR,
+                          RV32_HOST_RBP);
     rv32_emit_mov_mem_imm32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_FLAGS, 1u);
     return 1;
 }
@@ -589,11 +666,12 @@ static int emit_branch(Rv32BlockState *state, uint32_t pc, uint32_t executed,
 
     emit_load_gpr(emit, RV32_TMP_A, rs1);
     emit_load_gpr(emit, RV32_TMP_B, rs2);
+    rv32_emit_mov_r32_imm32(emit, RV32_HOST_R10, target);
+    rv32_emit_mov_r32_imm32(emit, RV32_HOST_R11, fallthrough);
     rv32_emit_cmp_r32_r32(emit, RV32_TMP_A, RV32_TMP_B);
-    rv32_emit_mov_r32_imm32(emit, RV32_TMP_A, target);
-    rv32_emit_mov_r32_imm32(emit, RV32_TMP_B, fallthrough);
-    rv32_emit_cmovcc_r32(emit, condition, RV32_TMP_B, RV32_TMP_A);
-    rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC, RV32_TMP_B);
+    rv32_emit_cmovcc_r32(emit, condition, RV32_HOST_R11, RV32_HOST_R10);
+    rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC,
+                          RV32_HOST_R11);
     rv32_emit_add_mem_imm32_64(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_INSTRUCTIONS,
                                executed);
     state->terminated = 1;
@@ -653,6 +731,29 @@ static int emit_jalr(Rv32BlockState *state, uint32_t rd, uint32_t rs1, uint32_t 
     rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC, RV32_TMP_A);
     rv32_emit_add_mem_imm32_64(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_INSTRUCTIONS,
                                executed);
+    state->terminated = 1;
+    return 1;
+}
+
+static int emit_atomic(Rv32BlockState *state, uint32_t instruction, uint32_t rd,
+                       uint32_t rs1, uint32_t rs2, uint32_t guest_pc,
+                       uint32_t executed)
+{
+    Rv32XEmit *emit = &state->emit;
+    uint32_t funct5 = (instruction >> 27) & UINT32_C(0x1f);
+
+    (void)rs2;
+    (void)rd;
+    (void)rs1;
+
+    if (funct5 != 1u && funct5 != 2u && funct5 != 3u) {
+        return 0;
+    }
+
+    rv32_emit_mov_mem_imm32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC, guest_pc);
+    rv32_emit_add_mem_imm32_64(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_INSTRUCTIONS,
+                               executed);
+    emit_exit_trampoline(emit, RV32_JIT_EXIT_SYSTEM);
     state->terminated = 1;
     return 1;
 }
@@ -720,6 +821,8 @@ static int instruction_supported(const Rv32DecodeInfo *info)
         return info->funct3 == 0u;
     case RV32_RK_BRANCH:
         return info->funct3 <= 1u || info->funct3 >= 4u;
+    case RV32_RK_ATOMIC:
+        return info->funct3 == 2u;
     case RV32_RK_SYSTEM:
         return info->funct3 <= 7u;
     default:
@@ -827,6 +930,9 @@ int rv32_jit_translate_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_p
             break;
         case RV32_RK_FENCE:
             ok = emit_fence(state);
+            break;
+        case RV32_RK_ATOMIC:
+            ok = emit_atomic(state, instruction, rd, rs1, rs2, pc, count + 1u);
             break;
         default:
             ok = 0;

@@ -236,6 +236,10 @@ Rv32Status rv32_cpu_run(Rv32Cpu *cpu, uint64_t max_steps);
 int rv32_cpu_enable_jit(Rv32Cpu *cpu);
 void rv32_cpu_disable_jit(Rv32Cpu *cpu);
 void rv32_cpu_invalidate_jit(Rv32Cpu *cpu);
+int rv32_cpu_translate(Rv32Cpu *cpu, uint32_t vaddr, int is_store, uint64_t *paddr);
+int rv32_cpu_fetch_fault(const Rv32Cpu *cpu);
+int rv32_cpu_mmio_read(Rv32Cpu *cpu, uint32_t address, uint32_t size, uint32_t *value);
+int rv32_cpu_mmio_write(Rv32Cpu *cpu, uint32_t address, uint32_t size, uint32_t value);
 Rv32Status rv32_cpu_run_jit(Rv32Cpu *cpu, uint64_t max_steps);
 
 #endif

@@ -11,22 +11,12 @@ struct Rv32JitHost {
     Rv32Cpu *cpu;
     uint32_t last_satp;
     uint32_t jit_guest_limit;
+    uint64_t tlb_faults;
+    uint64_t tlb_hits;
     int pending_flush;
     uint32_t unsupported_pc;
     int unsupported_valid;
 };
-
-static void host_store(void *opaque, uint32_t address, uint32_t size)
-{
-    Rv32JitHost *host = (Rv32JitHost *)opaque;
-
-    (void)address;
-    (void)size;
-    if (host == NULL) {
-        return;
-    }
-    host->pending_flush = 1;
-}
 
 static void sync_to_context(Rv32JitHost *host)
 {
@@ -71,6 +61,33 @@ static void host_tlb_insert(Rv32JitHost *host, uint32_t vaddr, uint32_t paddr)
     memcpy(slot + 4, &phys, 4u);
 }
 
+
+static uint64_t host_mmio(void *opaque, uint32_t address, uint32_t size,
+                          uint64_t is_store, uint64_t value)
+{
+    Rv32JitHost *host = (Rv32JitHost *)opaque;
+    uint32_t result = 0u;
+
+    if (host == NULL) {
+        return 0u;
+    }
+    if (is_store != 0u) {
+        (void)rv32_cpu_mmio_write(host->cpu, address, size,
+                                  (uint32_t)(value & UINT32_C(0xffffffff)));
+        return 0u;
+    }
+    if (rv32_cpu_mmio_read(host->cpu, address, size, &result) != 0) {
+        return 0u;
+    }
+    if (size == 1u) {
+        return result & UINT32_C(0xff);
+    }
+    if (size == 2u) {
+        return result & UINT32_C(0xffff);
+    }
+    return result;
+}
+
 static void refresh_memory(Rv32JitHost *host)
 {
     host->ctx.ram_base = (uint64_t)(uintptr_t)host->cpu->memory.data;
@@ -106,8 +123,8 @@ Rv32JitHost *rv32_jit_host_create(Rv32Cpu *cpu)
     host->cpu = cpu;
     host->jit_guest_limit = 0u;
     (void)rv32_jit_context_init(&host->ctx, cpu->memory.data, cpu->memory.size);
-    host->ctx.store_cb = (uint64_t)(uintptr_t)host_store;
     host->ctx.opaque = (uint64_t)(uintptr_t)host;
+    host->ctx.mmio_cb = (uint64_t)(uintptr_t)host_mmio;
     refresh_memory(host);
     if (host->last_satp != host->cpu->satp) {
         host->last_satp = host->cpu->satp;
@@ -178,6 +195,16 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
                       host->ctx.satp);
         (void)fflush(stderr);
     }
+    if (getenv("RV32_JIT_REGS") != NULL && host->ctx.pc >= 0x800011d0u &&
+        host->ctx.pc <= 0x800011e8u) {
+        (void)fprintf(stderr,
+                      "REGS pc=0x%08x a0=0x%08x a1=0x%08x a2=0x%08x a3=0x%08x "
+                      "a4=0x%08x a5=0x%08x\n",
+                      host->ctx.pc, host->ctx.gpr[10], host->ctx.gpr[11],
+                      host->ctx.gpr[12], host->ctx.gpr[13], host->ctx.gpr[14],
+                      host->ctx.gpr[15]);
+        (void)fflush(stderr);
+    }
     result = rv32_jit_execute_block(&host->jit, &host->ctx);
     sync_from_context(host);
 
@@ -189,6 +216,7 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
     if (host->ctx.flags != 0u) {
         uint32_t store_addr = host->ctx.store_addr;
         size_t block_index;
+        int matched = 0;
 
         host->ctx.flags = 0u;
         for (block_index = 0u; block_index < host->jit.block_count;
@@ -196,10 +224,22 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
             const Rv32JitBlock *block = &host->jit.blocks[block_index];
 
             if (store_addr >= block->guest_start && store_addr < block->guest_end) {
-                rv32_jit_flush(&host->jit);
-                host->cpu->jit_invalidations += 1u;
+                matched = 1;
                 break;
             }
+        }
+        if (matched == 0 && store_addr < host->ctx.ram_size && store_addr < 0x1000u) {
+            matched = 1;
+        }
+        if (matched != 0) {
+            if (getenv("RV32_JIT_SMCTRACE") != NULL) {
+                (void)fprintf(stderr, "SMC flush store=0x%08x blocks=%llu\n",
+                              store_addr,
+                              (unsigned long long)host->jit.block_count);
+                (void)fflush(stderr);
+            }
+            rv32_jit_flush(&host->jit);
+            host->cpu->jit_invalidations += 1u;
         }
     }
 
@@ -236,22 +276,21 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
         uint32_t guest_pc = host->cpu->pc;
         uint32_t instruction = 0u;
         uint32_t vaddr = 0u;
-        uint32_t paddr = 0u;
-        int is_load = 0;
+        uint64_t paddr = 0u;
         int is_store = 0;
+        int translated;
 
         if (rv32_jit_fetch32(&host->ctx, guest_pc, &instruction) != 0) {
             *status = RV32_STATUS_FAULT;
             return 1;
         }
-        if (((instruction & UINT32_C(0x7f)) == UINT32_C(0x03))) {
+        if ((instruction & UINT32_C(0x7f)) == UINT32_C(0x03)) {
             uint32_t rs1 = (instruction >> 15) & UINT32_C(0x1f);
             uint32_t imm = (instruction >> 20);
             int32_t simm = (int32_t)(imm << 20) >> 20;
 
             vaddr = host->cpu->x[rs1] + (uint32_t)simm;
-            is_load = 1;
-        } else if (((instruction & UINT32_C(0x7f)) == UINT32_C(0x23))) {
+        } else if ((instruction & UINT32_C(0x7f)) == UINT32_C(0x23)) {
             uint32_t rs1 = (instruction >> 15) & UINT32_C(0x1f);
             uint32_t imm = ((instruction >> 25) << 5) |
                            ((instruction >> 7) & UINT32_C(0x1f));
@@ -264,15 +303,22 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
             return 1;
         }
 
-        if (is_load != 0 || is_store != 0) {
-            uint32_t saved_pc = host->cpu->pc;
+        translated = rv32_cpu_translate(host->cpu, vaddr, is_store, &paddr);
+        if (translated == 0) {
+            host_tlb_insert(host, vaddr, (uint32_t)paddr);
+            *status = RV32_STATUS_OK;
+            return 1;
+        }
 
-            *status = rv32_cpu_interpret(host->cpu);
-            if (*status == RV32_STATUS_OK || *status == RV32_STATUS_HALT) {
-                paddr = vaddr;
-                host_tlb_insert(host, vaddr, paddr);
-            }
-            (void)saved_pc;
+        host->tlb_faults += 1u;
+        *status = rv32_cpu_interpret(host->cpu);
+        if (getenv("RV32_JIT_PAGEFAULT") != NULL) {
+            (void)fprintf(stderr,
+                          "TLB MISS vaddr=0x%08x pte_fault status=%d scause=0x%08x "
+                          "stval=0x%08x satp=0x%08x\n",
+                          vaddr, (int)translated, host->cpu->scause,
+                          host->cpu->stval, host->cpu->satp);
+            (void)fflush(stderr);
         }
         return 1;
     }

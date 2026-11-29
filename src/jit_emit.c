@@ -652,3 +652,10 @@ void rv32_emit_movsxd_r64_r32(Rv32XEmit *emit, int dst, int src)
     rv32_emit_u8(emit, UINT32_C(0x63));
     rv32_emit_modrm(emit, 3, dst, src);
 }
+
+void rv32_emit_call_reg(Rv32XEmit *emit, int reg)
+{
+    emit_rex_if_needed(emit, 0, 0, -1, reg);
+    rv32_emit_u8(emit, UINT32_C(0xff));
+    rv32_emit_modrm(emit, 3, 2, reg);
+}

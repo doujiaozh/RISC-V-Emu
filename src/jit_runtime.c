@@ -201,7 +201,7 @@ int32_t rv32_jit_alloc_block(Rv32Jit *jit, uint32_t start, uint32_t end,
 
 int rv32_jit_compile_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_pc)
 {
-    uint8_t scratch[RV32_JIT_BLOCK_MAX_CODE];
+    static uint8_t scratch[RV32_JIT_BLOCK_MAX_CODE];
     Rv32BlockState state;
     uint8_t *code = NULL;
     int32_t index;
@@ -213,10 +213,25 @@ int rv32_jit_compile_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_pc)
         return 0;
     }
     if (!rv32_jit_translate_block(jit, ctx, guest_pc, scratch, sizeof(scratch), &state)) {
+        if (getenv("RV32_JIT_CFTRACE") != NULL) {
+            (void)fprintf(stderr,
+                          "COMPILE FAIL pc=0x%08x count=%u overflow=%d stopped=%d "
+                          "compressed=%d length=%llu\n",
+                          guest_pc, state.count, state.emit.overflow,
+                          state.stopped_early, state.compressed,
+                          (unsigned long long)state.emit.length);
+            (void)fflush(stderr);
+        }
         jit->compile_failures += 1u;
         return -1;
     }
     if (state.count == 0u) {
+        if (getenv("RV32_JIT_CFTRACE") != NULL) {
+            (void)fprintf(stderr,
+                          "COMPILE EMPTY pc=0x%08x stopped=%d compressed=%d\n",
+                          guest_pc, state.stopped_early, state.compressed);
+            (void)fflush(stderr);
+        }
         jit->compile_failures += 1u;
         return -1;
     }

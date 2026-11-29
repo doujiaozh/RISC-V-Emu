@@ -2348,3 +2348,64 @@ Rv32Status rv32_cpu_step(Rv32Cpu *cpu)
     }
     return rv32_cpu_interpret(cpu);
 }
+
+int rv32_cpu_translate(Rv32Cpu *cpu, uint32_t vaddr, int is_store, uint64_t *paddr)
+{
+    if (cpu == NULL || paddr == NULL) {
+        return -1;
+    }
+    return (int)translate_address(cpu, vaddr,
+                                  is_store != 0 ? RV32_ACCESS_STORE
+                                                : RV32_ACCESS_LOAD,
+                                  paddr);
+}
+
+int rv32_cpu_fetch_fault(const Rv32Cpu *cpu)
+{
+    if (cpu == NULL) {
+        return -1;
+    }
+    return 0;
+}
+
+int rv32_cpu_mmio_read(Rv32Cpu *cpu, uint32_t address, uint32_t size,
+                       uint32_t *value)
+{
+    if (cpu == NULL || value == NULL) {
+        return -1;
+    }
+    if (size == 1u) {
+        uint8_t byte = 0u;
+
+        if (read_physical8(cpu, (uint64_t)address, &byte) != 0) {
+            return -1;
+        }
+        *value = (uint32_t)byte;
+        return 0;
+    }
+    if (size == 2u) {
+        uint16_t half = 0u;
+
+        if (read_physical16(cpu, (uint64_t)address, &half) != 0) {
+            return -1;
+        }
+        *value = (uint32_t)half;
+        return 0;
+    }
+    return read_physical32(cpu, (uint64_t)address, value);
+}
+
+int rv32_cpu_mmio_write(Rv32Cpu *cpu, uint32_t address, uint32_t size,
+                        uint32_t value)
+{
+    if (cpu == NULL) {
+        return -1;
+    }
+    if (size == 1u) {
+        return write_physical8(cpu, (uint64_t)address, (uint8_t)(value & 0xffu));
+    }
+    if (size == 2u) {
+        return write_physical16(cpu, (uint64_t)address, (uint16_t)(value & 0xffffu));
+    }
+    return write_physical32(cpu, (uint64_t)address, value);
+}

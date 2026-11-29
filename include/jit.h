@@ -8,7 +8,7 @@
 
 #define RV32_JIT_CACHE_BYTES ((size_t)48u * 1024u * 1024u)
 #define RV32_JIT_BLOCK_MAX_INSNS 48u
-#define RV32_JIT_BLOCK_MAX_CODE 4096u
+#define RV32_JIT_BLOCK_MAX_CODE 32768u
 #define RV32_JIT_ENTRY_BUCKETS 32768u
 #define RV32_JIT_BLOCK_LIMIT 4096u
 
@@ -43,9 +43,10 @@
 #define RV32_CTX_WRITE_CB 240u
 #define RV32_CTX_STORE_CB 248u
 #define RV32_CTX_OPAQUE 256u
-#define RV32_CTX_STORE_ADDR 264u
-#define RV32_CTX_HIGH_BIAS 272u
-#define RV32_CTX_TLB 280u
+#define RV32_CTX_MMIO_CB 264u
+#define RV32_CTX_STORE_ADDR 272u
+#define RV32_CTX_HIGH_BIAS 280u
+#define RV32_CTX_TLB 288u
 #define RV32_CTX_TLB_ENTRIES 256u
 #define RV32_CTX_TLB_MASK 255u
 #define RV32_CTX_TLB_SHIFT 4u
@@ -76,6 +77,7 @@ typedef struct Rv32JitContext {
     uint64_t write_cb;
     uint64_t store_cb;
     uint64_t opaque;
+    uint64_t mmio_cb;
     uint32_t store_addr;
     uint32_t reserved_store;
     uint64_t high_bias;

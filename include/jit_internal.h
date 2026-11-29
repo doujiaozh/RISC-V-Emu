@@ -126,6 +126,7 @@ typedef struct {
     int stopped_early;
     int compressed;
     int abort_label;
+    int uses_mmio_exit;
 } Rv32BlockState;
 
 extern const Rv32DecodeInfo rv32_decode_table[128];
@@ -184,6 +185,7 @@ void rv32_emit_cmovcc_r32(Rv32XEmit *emit, int condition, int dst, int src);
 void rv32_emit_jcc(Rv32XEmit *emit, int condition, size_t *patch);
 void rv32_emit_jmp(Rv32XEmit *emit, size_t *patch);
 void rv32_emit_call(Rv32XEmit *emit, size_t *patch);
+void rv32_emit_call_reg(Rv32XEmit *emit, int reg);
 void rv32_emit_jmp_reg(Rv32XEmit *emit, int reg);
 void rv32_emit_push_r64(Rv32XEmit *emit, int reg);
 void rv32_emit_pop_r64(Rv32XEmit *emit, int reg);
