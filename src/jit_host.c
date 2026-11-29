@@ -169,6 +169,24 @@ void rv32_jit_host_invalidate(Rv32JitHost *host)
 }
 
 
+
+int rv32_jit_host_covers(Rv32JitHost *host, uint32_t address)
+{
+    size_t block_index;
+
+    if (host == NULL) {
+        return 0;
+    }
+    for (block_index = 0u; block_index < host->jit.block_count; block_index += 1u) {
+        const Rv32JitBlock *block = &host->jit.blocks[block_index];
+
+        if (address >= block->guest_start && address < block->guest_end) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
 {
     Rv32Status local_status = RV32_STATUS_OK;
@@ -247,12 +265,6 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
             }
         }
         if (matched != 0) {
-            if (getenv("RV32_JIT_SMCTRACE") != NULL) {
-                (void)fprintf(stderr, "SMC flush store=0x%08x blocks=%llu\n",
-                              store_addr,
-                              (unsigned long long)host->jit.block_count);
-                (void)fflush(stderr);
-            }
             rv32_jit_flush(&host->jit);
             host->cpu->jit_invalidations += 1u;
         }

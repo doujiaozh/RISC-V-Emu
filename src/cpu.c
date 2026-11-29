@@ -235,7 +235,9 @@ static int ram_write8(Rv32Cpu *cpu, uint64_t address, uint8_t value)
     if (address > (uint64_t)UINT32_MAX) {
         return -1;
     }
-    rv32_cpu_invalidate_jit(cpu);
+    if (rv32_cpu_address_is_code(cpu, (uint32_t)address) != 0) {
+        rv32_cpu_invalidate_jit(cpu);
+    }
     return rv32_memory_write8(&cpu->memory, (uint32_t)address, value);
 }
 
@@ -244,7 +246,9 @@ static int ram_write16(Rv32Cpu *cpu, uint64_t address, uint16_t value)
     if (address > (uint64_t)UINT32_MAX) {
         return -1;
     }
-    rv32_cpu_invalidate_jit(cpu);
+    if (rv32_cpu_address_is_code(cpu, (uint32_t)address) != 0) {
+        rv32_cpu_invalidate_jit(cpu);
+    }
     return rv32_memory_write16(&cpu->memory, (uint32_t)address, value);
 }
 
@@ -253,7 +257,9 @@ static int ram_write32(Rv32Cpu *cpu, uint64_t address, uint32_t value)
     if (address > (uint64_t)UINT32_MAX) {
         return -1;
     }
-    rv32_cpu_invalidate_jit(cpu);
+    if (rv32_cpu_address_is_code(cpu, (uint32_t)address) != 0) {
+        rv32_cpu_invalidate_jit(cpu);
+    }
     return rv32_memory_write32(&cpu->memory, (uint32_t)address, value);
 }
 
@@ -2315,6 +2321,17 @@ void rv32_cpu_disable_jit(Rv32Cpu *cpu)
     }
     cpu->jit_state = NULL;
     cpu->jit_active = 0;
+}
+
+int rv32_cpu_address_is_code(Rv32Cpu *cpu, uint32_t address)
+{
+    Rv32JitHost *host;
+
+    if (cpu == NULL || cpu->jit_state == NULL) {
+        return 0;
+    }
+    host = (Rv32JitHost *)cpu->jit_state;
+    return rv32_jit_host_covers(host, address);
 }
 
 void rv32_cpu_invalidate_jit(Rv32Cpu *cpu)

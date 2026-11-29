@@ -262,6 +262,7 @@ void rv32_jit_host_destroy(Rv32JitHost *host);
 Rv32Jit *rv32_jit_host_jit(Rv32JitHost *host);
 void rv32_jit_host_invalidate(Rv32JitHost *host);
 int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status);
+int rv32_jit_host_covers(Rv32JitHost *host, uint32_t address);
 uint64_t rv32_jit_host_block_count(Rv32JitHost *host);
 uint64_t rv32_jit_host_invalidations(Rv32JitHost *host);
 

@@ -1,5 +1,7 @@
 #include "jit_internal.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void emit_load_gpr(Rv32XEmit *emit, int host_reg, uint32_t guest_reg)
@@ -744,31 +746,29 @@ static int emit_branch(Rv32BlockState *state, uint32_t pc, uint32_t executed,
         return 0;
     }
 
-    if (target == state->start_pc && rs1 == rs2 && condition == RV32_CC_E) {
-        {
-            emit_load_gpr(emit, RV32_TMP_A, rs1);
-            emit_load_gpr(emit, RV32_TMP_B, rs2);
-            rv32_emit_mov_r32_imm32(emit, RV32_HOST_R10, target);
-            rv32_emit_mov_r32_imm32(emit, RV32_HOST_R11, fallthrough);
-            rv32_emit_cmp_r32_r32(emit, RV32_TMP_A, RV32_TMP_B);
-            rv32_emit_cmovcc_r32(emit, condition, RV32_HOST_R11, RV32_HOST_R10);
-            rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC,
-                                  RV32_HOST_R11);
-            rv32_emit_add_mem_imm32_64(emit, RV32_CTX_HOST,
-                                       (int32_t)RV32_CTX_INSTRUCTIONS, executed);
-            state->terminated = 1;
-            return 1;
-        }
+    if (target == pc && rs1 == rs2 && condition == RV32_CC_E) {
+        emit_load_gpr(emit, RV32_TMP_A, rs1);
+        emit_load_gpr(emit, RV32_TMP_B, rs2);
+        rv32_emit_mov_r32_imm32(emit, RV32_HOST_R10, target);
+        rv32_emit_mov_r32_imm32(emit, RV32_HOST_R11, fallthrough);
+        rv32_emit_cmp_r32_r32(emit, RV32_TMP_A, RV32_TMP_B);
+        rv32_emit_cmovcc_r32(emit, condition, RV32_HOST_R11, RV32_HOST_R10);
+        rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC,
+                              RV32_HOST_R11);
+        rv32_emit_add_mem_imm32_64(emit, RV32_CTX_HOST,
+                                   (int32_t)RV32_CTX_INSTRUCTIONS, executed);
+        state->terminated = 1;
+        return 1;
     }
 
-    if (target >= state->start_pc && target < pc && state->is_loop == 0 &&
+   if (target >= state->start_pc && target < pc && state->is_loop == 0 &&
         state->loop_allowed != 0 && state->uses_system == 0 &&
-        state->loop_head_label >= 0 && state->saw_store == 0) {
+        state->loop_head_label >= 0) {
         uint32_t slot = (target - state->start_pc) / 4u;
 
         if (slot < state->count && slot < RV32_JIT_BLOCK_MAX_INSNS) {
             state->is_loop = 1;
-            state->loop_condition = condition;
+                   state->loop_condition = condition;
             state->loop_back_pc = target;
             state->loop_insns = state->count + 1u;
             emit_load_gpr(emit, RV32_TMP_A, rs1);
