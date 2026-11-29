@@ -110,6 +110,16 @@ typedef struct {
 } Rv32Label;
 
 typedef struct {
+    uint32_t value;
+    uint8_t known;
+    uint8_t reserved[3];
+} Rv32ConstReg;
+
+typedef struct {
+    Rv32ConstReg regs[32];
+} Rv32ConstMap;
+
+typedef struct {
     Rv32Jit *jit;
     Rv32XEmit emit;
     Rv32JitContext *ctx;
@@ -127,6 +137,7 @@ typedef struct {
     int compressed;
     int abort_label;
     int uses_mmio_exit;
+    Rv32ConstMap consts;
 } Rv32BlockState;
 
 extern const Rv32DecodeInfo rv32_decode_table[128];
@@ -204,6 +215,7 @@ int rv32_jit_fetch32(Rv32JitContext *ctx, uint32_t address, uint32_t *value);
 int32_t rv32_jit_lookup(const Rv32Jit *jit, uint32_t guest_pc);
 int rv32_jit_compile_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_pc);
 void *rv32_jit_code_pointer(const Rv32Jit *jit, int32_t block_index);
+uint32_t rv32_jit_active_offset(const Rv32Jit *jit);
 int32_t rv32_jit_alloc_block(Rv32Jit *jit, uint32_t start, uint32_t end,
                              uint32_t count, size_t code_size, uint8_t **code_out);
 int rv32_jit_translate_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_pc,

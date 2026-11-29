@@ -114,6 +114,7 @@ typedef struct Rv32Jit {
     uint64_t dispatches;
     uint64_t chains;
     uint64_t ecalls;
+    uint32_t active_code_offset;
     int enabled;
     int failed;
     char message[128];

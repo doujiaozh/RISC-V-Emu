@@ -290,6 +290,7 @@ int rv32_jit_execute_block(Rv32Jit *jit, Rv32JitContext *ctx)
         return -1;
     }
 
+    jit->active_code_offset = jit->blocks[index].code_offset;
     jit->dispatches += 1u;
     jit->blocks[index].hit_count += 1u;
     {
@@ -398,4 +399,12 @@ int rv32_jit_host_write(Rv32JitContext *ctx, uint32_t address, uint32_t size,
         region[offset] = (uint8_t)((value >> (8u * index)) & 0xffu);
     }
     return 0;
+}
+
+uint32_t rv32_jit_active_offset(const Rv32Jit *jit)
+{
+    if (jit == NULL) {
+        return 0u;
+    }
+    return jit->active_code_offset;
 }

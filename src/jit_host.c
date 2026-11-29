@@ -11,6 +11,7 @@ struct Rv32JitHost {
     Rv32Cpu *cpu;
     uint32_t last_satp;
     uint32_t jit_guest_limit;
+    uint32_t active_code_offset;
     uint64_t tlb_faults;
     uint64_t tlb_hits;
     int pending_flush;
@@ -223,13 +224,13 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
              block_index += 1u) {
             const Rv32JitBlock *block = &host->jit.blocks[block_index];
 
+            if (block->code_offset == host->active_code_offset) {
+                continue;
+            }
             if (store_addr >= block->guest_start && store_addr < block->guest_end) {
                 matched = 1;
                 break;
             }
-        }
-        if (matched == 0 && store_addr < host->ctx.ram_size && store_addr < 0x1000u) {
-            matched = 1;
         }
         if (matched != 0) {
             if (getenv("RV32_JIT_SMCTRACE") != NULL) {

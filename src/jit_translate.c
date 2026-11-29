@@ -117,6 +117,86 @@ static void emit_system_exit(Rv32BlockState *state, uint32_t pc, uint32_t execut
     state->terminated = 1;
 }
 
+#define RV32_UART_LO 0x10000000u
+#define RV32_UART_HI 0x10000100u
+#define RV32_CLINT_LO 0x02000000u
+#define RV32_CLINT_HI 0x02010000u
+
+static int const_track_set(Rv32BlockState *state, uint32_t reg, uint32_t value)
+{
+    if (reg == 0u || reg >= 32u) {
+        return 0;
+    }
+    state->consts.regs[reg].known = 1u;
+    state->consts.regs[reg].value = value;
+    return 1;
+}
+
+static void const_track_clear(Rv32BlockState *state, uint32_t reg)
+{
+    if (reg == 0u || reg >= 32u) {
+        return;
+    }
+    state->consts.regs[reg].known = 0u;
+    state->consts.regs[reg].value = 0u;
+}
+
+static int const_track_get(const Rv32BlockState *state, uint32_t reg,
+                           uint32_t *value)
+{
+    if (reg == 0u) {
+        *value = 0u;
+        return 1;
+    }
+    if (reg >= 32u || state->consts.regs[reg].known == 0u) {
+        return 0;
+    }
+    *value = state->consts.regs[reg].value;
+    return 1;
+}
+
+static int mmio_region_of(uint32_t address)
+{
+    if (address >= RV32_UART_LO && address < RV32_UART_HI) {
+        return 1;
+    }
+    if (address >= RV32_CLINT_LO && address < RV32_CLINT_HI) {
+        return 1;
+    }
+    return 0;
+}
+
+static void emit_direct_mmio(Rv32BlockState *state, uint32_t address, int is_store,
+                             int size, int value_reg, int dest_reg)
+{
+    Rv32XEmit *emit = &state->emit;
+    int saved_addr = RV32_HOST_RBX;
+    int saved_value = RV32_HOST_R14;
+
+    rv32_emit_mov_r32_imm32(emit, saved_addr, address);
+    if (is_store != 0) {
+        rv32_emit_mov_r32_r32(emit, saved_value, value_reg);
+    }
+    rv32_emit_sub_rsp_imm32(emit, 56u);
+    rv32_emit_mov_r64_mem(emit, RV32_HOST_RCX, RV32_CTX_HOST,
+                          (int32_t)RV32_CTX_OPAQUE);
+    rv32_emit_mov_r32_r32(emit, RV32_HOST_RDX, saved_addr);
+    rv32_emit_mov_r32_imm32(emit, RV32_HOST_R8, (uint32_t)size);
+    rv32_emit_mov_r32_imm32(emit, RV32_HOST_R9, (uint32_t)is_store);
+    if (is_store != 0) {
+        rv32_emit_mov_mem_r32(emit, RV32_HOST_RSP, 32, saved_value);
+    } else {
+        rv32_emit_mov_mem_imm32(emit, RV32_HOST_RSP, 32, 0u);
+    }
+    rv32_emit_mov_r64_mem(emit, RV32_HOST_RAX, RV32_CTX_HOST,
+                          (int32_t)RV32_CTX_MMIO_CB);
+    rv32_emit_call_reg(emit, RV32_HOST_RAX);
+    rv32_emit_add_rsp_imm32(emit, 56u);
+    if (dest_reg >= 0) {
+        rv32_emit_mov_r32_r32(emit, dest_reg, RV32_HOST_RAX);
+    }
+}
+
 static void emit_pc_advance(Rv32XEmit *emit, uint32_t guest_pc, uint32_t executed)
 {
     rv32_emit_mov_mem_imm32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC, guest_pc);
@@ -158,7 +238,7 @@ static void emit_inline_mmio(Rv32BlockState *state, int vaddr_reg, int is_store,
     label_jump(state, done_label);
 
     label_bind(state, call_label);
-    rv32_emit_sub_rsp_imm32(emit, 40u);
+    rv32_emit_sub_rsp_imm32(emit, 56u);
     rv32_emit_mov_r64_mem(emit, RV32_HOST_RCX, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_OPAQUE);
     rv32_emit_mov_r32_r32(emit, RV32_HOST_RDX, saved_addr);
@@ -172,7 +252,7 @@ static void emit_inline_mmio(Rv32BlockState *state, int vaddr_reg, int is_store,
     rv32_emit_mov_r64_mem(emit, RV32_HOST_RAX, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_MMIO_CB);
     rv32_emit_call_reg(emit, RV32_HOST_RAX);
-    rv32_emit_add_rsp_imm32(emit, 40u);
+    rv32_emit_add_rsp_imm32(emit, 56u);
     rv32_emit_mov_r32_r32(emit, dest_reg, RV32_HOST_RAX);
 
     label_bind(state, done_label);
@@ -888,21 +968,104 @@ int rv32_jit_translate_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_p
         case RV32_RK_ALU:
             if (info.funct7 == 1u && info.imm_kind == RV32_IMM_NONE) {
                 ok = emit_muldiv(state, rd, rs1, rs2, info.funct3);
+                const_track_clear(state, rd);
             } else if (info.imm_kind == RV32_IMM_ITYPE ||
                        info.imm_kind == RV32_IMM_SHIFTIMM) {
+                uint32_t base = 0u;
+
                 ok = emit_alu_ri(state, rd, rs1, info.funct3, info.funct7, immediate);
+                if (ok != 0 && info.funct3 == 0u &&
+                    const_track_get(state, rs1, &base) != 0) {
+                    (void)const_track_set(state, rd, base + immediate);
+                } else {
+                    const_track_clear(state, rd);
+                }
             } else {
                 ok = emit_alu_rr(state, rd, rs1, rs2, info.funct3, info.funct7);
+                const_track_clear(state, rd);
             }
             break;
-        case RV32_RK_LOAD:
-            ok = emit_load(state, rd, rs1, info.funct3, immediate, pc, count + 1u);
+        case RV32_RK_LOAD: {
+            uint32_t base = 0u;
+            int size = 0;
+            int is_signed = 0;
+            uint32_t address = 0u;
+
+            switch (info.funct3) {
+            case 0u:
+                size = 1;
+                is_signed = 1;
+                break;
+            case 1u:
+                size = 2;
+                is_signed = 1;
+                break;
+            case 2u:
+                size = 4;
+                break;
+            case 4u:
+                size = 1;
+                break;
+            case 5u:
+                size = 2;
+                break;
+            default:
+                size = 0;
+                break;
+            }
+            (void)is_signed;
+            if (size != 0 && const_track_get(state, rs1, &base) != 0) {
+                address = base + immediate;
+            }
+            if (size != 0 && mmio_region_of(address) != 0) {
+                emit_direct_mmio(state, address, 0, size, -1, RV32_HOST_R12);
+                emit_store_gpr(&state->emit, rd, RV32_HOST_R12);
+                const_track_clear(state, rd);
+                ok = 1;
+            } else {
+                ok = emit_load(state, rd, rs1, info.funct3, immediate, pc,
+                               count + 1u);
+                const_track_clear(state, rd);
+            }
             break;
-        case RV32_RK_STORE:
-            ok = emit_store(state, rs1, rs2, info.funct3, immediate, pc, count + 1u);
+        }
+        case RV32_RK_STORE: {
+            uint32_t base = 0u;
+            int size = 0;
+            uint32_t address = 0u;
+
+            switch (info.funct3) {
+            case 0u:
+                size = 1;
+                break;
+            case 1u:
+                size = 2;
+                break;
+            case 2u:
+                size = 4;
+                break;
+            default:
+                size = 0;
+                break;
+            }
+            if (size != 0 && const_track_get(state, rs1, &base) != 0) {
+                address = base + immediate;
+            }
+            if (size != 0 && mmio_region_of(address) != 0) {
+                emit_load_gpr(&state->emit, RV32_HOST_R13, rs2);
+                emit_direct_mmio(state, address, 1, size, RV32_HOST_R13, -1);
+                ok = 1;
+            } else {
+                ok = emit_store(state, rs1, rs2, info.funct3, immediate, pc,
+                                count + 1u);
+            }
             break;
+        }
         case RV32_RK_LUI:
             ok = emit_lui(state, rd, immediate);
+            if (ok != 0) {
+                (void)const_track_set(state, rd, immediate);
+            }
             break;
         case RV32_RK_AUIPC:
             ok = emit_auipc(state, rd, pc, immediate);
