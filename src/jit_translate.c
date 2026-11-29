@@ -178,15 +178,15 @@ static void emit_direct_mmio(Rv32BlockState *state, uint32_t address, int is_sto
         rv32_emit_mov_r32_r32(emit, saved_value, value_reg);
     }
     rv32_emit_sub_rsp_imm32(emit, 56u);
-    rv32_emit_mov_r64_mem(emit, RV32_HOST_RCX, RV32_CTX_HOST,
+    rv32_emit_mov_r64_mem(emit, RV32_ABI_ARG0, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_OPAQUE);
-    rv32_emit_mov_r32_r32(emit, RV32_HOST_RDX, saved_addr);
-    rv32_emit_mov_r32_imm32(emit, RV32_HOST_R8, (uint32_t)size);
-    rv32_emit_mov_r32_imm32(emit, RV32_HOST_R9, (uint32_t)is_store);
+    rv32_emit_mov_r32_r32(emit, RV32_ABI_ARG1, saved_addr);
+    rv32_emit_mov_r32_imm32(emit, RV32_ABI_ARG2, (uint32_t)size);
+    rv32_emit_mov_r32_imm32(emit, RV32_ABI_ARG3, (uint32_t)is_store);
     if (is_store != 0) {
-        rv32_emit_mov_mem_r32(emit, RV32_HOST_RSP, 32, saved_value);
+        rv32_emit_mov_mem_r32(emit, RV32_HOST_RSP, RV32_ABI_STACK_ARG, saved_value);
     } else {
-        rv32_emit_mov_mem_imm32(emit, RV32_HOST_RSP, 32, 0u);
+        rv32_emit_mov_mem_imm32(emit, RV32_HOST_RSP, RV32_ABI_STACK_ARG, 0u);
     }
     rv32_emit_mov_r64_mem(emit, RV32_HOST_RAX, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_MMIO_CB);
@@ -239,15 +239,15 @@ static void emit_inline_mmio(Rv32BlockState *state, int vaddr_reg, int is_store,
 
     label_bind(state, call_label);
     rv32_emit_sub_rsp_imm32(emit, 56u);
-    rv32_emit_mov_r64_mem(emit, RV32_HOST_RCX, RV32_CTX_HOST,
+    rv32_emit_mov_r64_mem(emit, RV32_ABI_ARG0, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_OPAQUE);
-    rv32_emit_mov_r32_r32(emit, RV32_HOST_RDX, saved_addr);
-    rv32_emit_mov_r32_imm32(emit, RV32_HOST_R8, (uint32_t)size);
-    rv32_emit_mov_r32_imm32(emit, RV32_HOST_R9, (uint32_t)is_store);
+    rv32_emit_mov_r32_r32(emit, RV32_ABI_ARG1, saved_addr);
+    rv32_emit_mov_r32_imm32(emit, RV32_ABI_ARG2, (uint32_t)size);
+    rv32_emit_mov_r32_imm32(emit, RV32_ABI_ARG3, (uint32_t)is_store);
     if (is_store != 0) {
-        rv32_emit_mov_mem_r32(emit, RV32_HOST_RSP, 32, saved_value);
+        rv32_emit_mov_mem_r32(emit, RV32_HOST_RSP, RV32_ABI_STACK_ARG, saved_value);
     } else {
-        rv32_emit_mov_mem_imm32(emit, RV32_HOST_RSP, 32, 0u);
+        rv32_emit_mov_mem_imm32(emit, RV32_HOST_RSP, RV32_ABI_STACK_ARG, 0u);
     }
     rv32_emit_mov_r64_mem(emit, RV32_HOST_RAX, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_MMIO_CB);
@@ -744,6 +744,59 @@ static int emit_branch(Rv32BlockState *state, uint32_t pc, uint32_t executed,
         return 0;
     }
 
+    if (target == state->start_pc && rs1 == rs2 && condition == RV32_CC_E) {
+        {
+            emit_load_gpr(emit, RV32_TMP_A, rs1);
+            emit_load_gpr(emit, RV32_TMP_B, rs2);
+            rv32_emit_mov_r32_imm32(emit, RV32_HOST_R10, target);
+            rv32_emit_mov_r32_imm32(emit, RV32_HOST_R11, fallthrough);
+            rv32_emit_cmp_r32_r32(emit, RV32_TMP_A, RV32_TMP_B);
+            rv32_emit_cmovcc_r32(emit, condition, RV32_HOST_R11, RV32_HOST_R10);
+            rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC,
+                                  RV32_HOST_R11);
+            rv32_emit_add_mem_imm32_64(emit, RV32_CTX_HOST,
+                                       (int32_t)RV32_CTX_INSTRUCTIONS, executed);
+            state->terminated = 1;
+            return 1;
+        }
+    }
+
+    if (target == state->start_pc && state->loop_head_label >= 0 &&
+        state->is_loop == 0 && state->loop_allowed != 0 && state->uses_system == 0) {
+        {
+            uint32_t unused_self_spin = 0u;
+
+            (void)unused_self_spin;
+            emit_load_gpr(emit, RV32_TMP_A, rs1);
+            emit_load_gpr(emit, RV32_TMP_B, rs2);
+            rv32_emit_mov_r32_imm32(emit, RV32_HOST_R10, target);
+            rv32_emit_mov_r32_imm32(emit, RV32_HOST_R11, fallthrough);
+            rv32_emit_cmp_r32_r32(emit, RV32_TMP_A, RV32_TMP_B);
+            rv32_emit_cmovcc_r32(emit, condition, RV32_HOST_R11, RV32_HOST_R10);
+            rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC,
+                                  RV32_HOST_R11);
+            rv32_emit_add_mem_imm32_64(emit, RV32_CTX_HOST,
+                                       (int32_t)RV32_CTX_INSTRUCTIONS, executed);
+            state->terminated = 1;
+            return 1;
+        }
+    }
+
+    if (target == state->start_pc && state->loop_head_label >= 0 &&
+        state->is_loop == 0 && state->loop_allowed != 0 && state->uses_system == 0) {
+        state->is_loop = 1;
+        state->loop_condition = condition;
+        state->loop_back_pc = pc;
+        state->loop_insns = state->count + 1u;
+        emit_load_gpr(emit, RV32_TMP_A, rs1);
+        emit_load_gpr(emit, RV32_TMP_B, rs2);
+        rv32_emit_cmp_r32_r32(emit, RV32_TMP_A, RV32_TMP_B);
+        label_jump_if(state, condition, state->loop_head_label);
+        emit_pc_advance(emit, fallthrough, executed);
+        state->terminated = 1;
+        return 1;
+    }
+
     emit_load_gpr(emit, RV32_TMP_A, rs1);
     emit_load_gpr(emit, RV32_TMP_B, rs2);
     rv32_emit_mov_r32_imm32(emit, RV32_HOST_R10, target);
@@ -928,6 +981,31 @@ int rv32_jit_translate_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_p
     rv32_emit_push_r64(&state->emit, RV32_CTX_HOST);
     rv32_emit_mov_r64_r64(&state->emit, RV32_CTX_HOST, RV32_CTX_ARG);
 
+    state->loop_head_label = label_new(state);
+    state->loop_exit_label = -1;
+    state->is_loop = 0;
+    state->loop_condition = -1;
+    state->loop_insns = 0u;
+    state->loop_back_pc = 0u;
+    state->loop_budget_guard = -1;
+    state->loop_allowed = 1;
+    rv32_emit_mov_mem_imm32(&state->emit, RV32_CTX_HOST,
+                            (int32_t)RV32_CTX_LOOP_BUDGET,
+                            RV32_JIT_LOOP_BUDGET);
+    label_bind(state, state->loop_head_label);
+    rv32_emit_mov_r32_mem(&state->emit, RV32_HOST_R9, RV32_CTX_HOST,
+                          (int32_t)RV32_CTX_LOOP_BUDGET);
+    rv32_emit_cmp_r32_imm32(&state->emit, RV32_HOST_R9, 0);
+    {
+        int over_label = label_new(state);
+
+        label_jump_if(state, RV32_CC_LE, over_label);
+        rv32_emit_alu_r32_imm32(&state->emit, RV32_ALU_SUB, RV32_HOST_R9, 1);
+        rv32_emit_mov_mem_r32(&state->emit, RV32_CTX_HOST,
+                              (int32_t)RV32_CTX_LOOP_BUDGET, RV32_HOST_R9);
+        state->loop_budget_guard = over_label;
+    }
+
     while (count < RV32_JIT_BLOCK_MAX_INSNS) {
         uint32_t instruction = 0u;
         Rv32DecodeInfo info;
@@ -1078,6 +1156,8 @@ int rv32_jit_translate_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_p
                              pc + immediate, next_pc);
             break;
         case RV32_RK_SYSTEM:
+            state->loop_allowed = 0;
+            state->uses_system = 1;
             if (instruction == UINT32_C(0x00000073)) {
                 ok = emit_ecall(state, pc, count + 1u);
             } else if (instruction == UINT32_C(0x30200073)) {
@@ -1089,9 +1169,11 @@ int rv32_jit_translate_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_p
             }
             break;
         case RV32_RK_FENCE:
+            state->loop_allowed = 0;
             ok = emit_fence(state);
             break;
         case RV32_RK_ATOMIC:
+            state->loop_allowed = 0;
             ok = emit_atomic(state, instruction, rd, rs1, rs2, pc, count + 1u);
             break;
         default:
@@ -1116,6 +1198,18 @@ int rv32_jit_translate_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_p
                                    (int32_t)RV32_CTX_INSTRUCTIONS, count);
         state->terminated = 1;
     }
+
+    if (state->is_loop != 0 && state->loop_budget_guard >= 0) {
+        int resume_label = label_new(state);
+
+        label_bind(state, state->loop_budget_guard);
+        rv32_emit_mov_mem_imm32(&state->emit, RV32_CTX_HOST,
+                                (int32_t)RV32_CTX_PC, state->loop_back_pc);
+        rv32_emit_mov_r32_imm32(&state->emit, RV32_HOST_RAX, 1u);
+        label_jump(state, resume_label);
+        label_bind(state, resume_label);
+    }
+
     (void)state->stopped_early;
 
     emit_block_epilogue(&state->emit);

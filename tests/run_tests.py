@@ -22,6 +22,11 @@ MODES = (
     ("jit", ("--jit",)),
 )
 
+MODE_TIMEOUT = {
+    "interp": 30,
+    "jit": 20,
+}
+
 
 def run(binary, *extra, timeout=30):
     command = [str(EXE), *extra, str(binary)]
@@ -44,7 +49,7 @@ def main():
                 failures += 1
                 continue
             try:
-                completed = run(binary, *flags)
+                completed = run(binary, *flags, timeout=MODE_TIMEOUT[mode])
             except subprocess.TimeoutExpired:
                 print(f"FAIL {label}: timeout")
                 failures += 1

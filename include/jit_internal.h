@@ -7,7 +7,23 @@
 #include "jit.h"
 
 #define RV32_CTX_HOST 15
+#if defined(_WIN32)
 #define RV32_CTX_ARG 1
+#define RV32_ABI_ARG0 1
+#define RV32_ABI_ARG1 2
+#define RV32_ABI_ARG2 8
+#define RV32_ABI_ARG3 9
+#define RV32_ABI_STACK_ARG 32
+#define RV32_ABI_SHADOW 32
+#else
+#define RV32_CTX_ARG 7
+#define RV32_ABI_ARG0 7
+#define RV32_ABI_ARG1 6
+#define RV32_ABI_ARG2 2
+#define RV32_ABI_ARG3 1
+#define RV32_ABI_STACK_ARG 0
+#define RV32_ABI_SHADOW 0
+#endif
 #define RV32_CACHE_LINE 64u
 
 #define RV32_TMP_A 0
@@ -101,6 +117,7 @@ typedef struct {
 } Rv32XEmit;
 
 #define RV32_MAX_LABELS 512
+#define RV32_JIT_LOOP_BUDGET 2048u
 #define RV32_MAX_FIXUPS 8
 
 typedef struct {
@@ -138,6 +155,16 @@ typedef struct {
     int abort_label;
     int uses_mmio_exit;
     Rv32ConstMap consts;
+    int is_loop;
+    int loop_head_label;
+    int loop_exit_label;
+    int loop_condition;
+    uint32_t loop_insns;
+    uint32_t loop_back_pc;
+    int loop_budget_guard;
+    int loop_allowed;
+    int uses_system;
+    int loop_self_spin;
 } Rv32BlockState;
 
 extern const Rv32DecodeInfo rv32_decode_table[128];

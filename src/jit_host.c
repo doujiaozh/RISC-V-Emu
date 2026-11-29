@@ -216,16 +216,6 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
         rv32_cpu_tick_devices(host->cpu);
     }
 
-    if (host->cpu->halted == 0) {
-        int pending = rv32_cpu_pending_interrupt(host->cpu);
-
-        if (pending >= 0) {
-            (void)rv32_cpu_raise_interrupt(host->cpu, (uint32_t)pending);
-            *status = RV32_STATUS_OK;
-            return 1;
-        }
-    }
-
     if (host->pending_flush != 0) {
         host->pending_flush = 0;
         rv32_jit_flush(&host->jit);

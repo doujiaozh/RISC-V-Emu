@@ -2348,10 +2348,19 @@ Rv32Status rv32_cpu_run_jit(Rv32Cpu *cpu, uint64_t max_steps)
     start = cpu->instructions;
     while (!cpu->halted) {
         Rv32Status status = RV32_STATUS_OK;
+        int pending;
 
         if (cpu->instructions - start >= max_steps) {
             return set_fault(cpu, "step limit of %llu instructions exceeded",
                              (unsigned long long)max_steps);
+        }
+        pending = rv32_cpu_pending_interrupt(cpu);
+        if (pending >= 0) {
+            status = raise_interrupt(cpu, (uint32_t)pending);
+            if (status == RV32_STATUS_HALT || status == RV32_STATUS_FAULT) {
+                return status;
+            }
+            continue;
         }
         if (rv32_jit_host_step(host, &status) <= 0) {
             return rv32_cpu_step(cpu);
@@ -2372,10 +2381,15 @@ Rv32Status rv32_cpu_step(Rv32Cpu *cpu)
     if (cpu->jit_active != 0 && cpu->jit_state != NULL) {
         Rv32JitHost *host = (Rv32JitHost *)cpu->jit_state;
         Rv32Status status = RV32_STATUS_OK;
-        int stepped = rv32_jit_host_step(host, &status);
+        int pending = rv32_cpu_pending_interrupt(cpu);
+        int stepped;
 
+        if (pending >= 0) {
+            return raise_interrupt(cpu, (uint32_t)pending);
+        }
+        stepped = rv32_jit_host_step(host, &status);
         if (stepped > 0) {
-                return status;
+            return status;
         }
     }
     return rv32_cpu_interpret(cpu);
