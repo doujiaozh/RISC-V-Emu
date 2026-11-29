@@ -177,21 +177,20 @@ static void emit_direct_mmio(Rv32BlockState *state, uint32_t address, int is_sto
     if (is_store != 0) {
         rv32_emit_mov_r32_r32(emit, saved_value, value_reg);
     }
-    rv32_emit_sub_rsp_imm32(emit, 56u);
+    if (is_store != 0) {
+        rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_MMIO_VALUE,
+                              saved_value);
+    }
+    rv32_emit_sub_rsp_imm32(emit, RV32_ABI_FRAME);
     rv32_emit_mov_r64_mem(emit, RV32_ABI_ARG0, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_OPAQUE);
     rv32_emit_mov_r32_r32(emit, RV32_ABI_ARG1, saved_addr);
     rv32_emit_mov_r32_imm32(emit, RV32_ABI_ARG2, (uint32_t)size);
     rv32_emit_mov_r32_imm32(emit, RV32_ABI_ARG3, (uint32_t)is_store);
-    if (is_store != 0) {
-        rv32_emit_mov_mem_r32(emit, RV32_HOST_RSP, RV32_ABI_STACK_ARG, saved_value);
-    } else {
-        rv32_emit_mov_mem_imm32(emit, RV32_HOST_RSP, RV32_ABI_STACK_ARG, 0u);
-    }
     rv32_emit_mov_r64_mem(emit, RV32_HOST_RAX, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_MMIO_CB);
     rv32_emit_call_reg(emit, RV32_HOST_RAX);
-    rv32_emit_add_rsp_imm32(emit, 56u);
+    rv32_emit_add_rsp_imm32(emit, RV32_ABI_FRAME);
     if (dest_reg >= 0) {
         rv32_emit_mov_r32_r32(emit, dest_reg, RV32_HOST_RAX);
     }
@@ -238,21 +237,20 @@ static void emit_inline_mmio(Rv32BlockState *state, int vaddr_reg, int is_store,
     label_jump(state, done_label);
 
     label_bind(state, call_label);
-    rv32_emit_sub_rsp_imm32(emit, 56u);
+    if (is_store != 0) {
+        rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_MMIO_VALUE,
+                              saved_value);
+    }
+    rv32_emit_sub_rsp_imm32(emit, RV32_ABI_FRAME);
     rv32_emit_mov_r64_mem(emit, RV32_ABI_ARG0, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_OPAQUE);
     rv32_emit_mov_r32_r32(emit, RV32_ABI_ARG1, saved_addr);
     rv32_emit_mov_r32_imm32(emit, RV32_ABI_ARG2, (uint32_t)size);
     rv32_emit_mov_r32_imm32(emit, RV32_ABI_ARG3, (uint32_t)is_store);
-    if (is_store != 0) {
-        rv32_emit_mov_mem_r32(emit, RV32_HOST_RSP, RV32_ABI_STACK_ARG, saved_value);
-    } else {
-        rv32_emit_mov_mem_imm32(emit, RV32_HOST_RSP, RV32_ABI_STACK_ARG, 0u);
-    }
     rv32_emit_mov_r64_mem(emit, RV32_HOST_RAX, RV32_CTX_HOST,
                           (int32_t)RV32_CTX_MMIO_CB);
     rv32_emit_call_reg(emit, RV32_HOST_RAX);
-    rv32_emit_add_rsp_imm32(emit, 56u);
+    rv32_emit_add_rsp_imm32(emit, RV32_ABI_FRAME);
     if (dest_reg >= 0) {
         rv32_emit_mov_r32_r32(emit, dest_reg, RV32_HOST_RAX);
     }

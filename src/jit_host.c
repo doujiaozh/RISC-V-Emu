@@ -72,6 +72,9 @@ static uint64_t host_mmio(void *opaque, uint32_t address, uint32_t size,
     if (host == NULL) {
         return 0u;
     }
+    if (is_store != 0u) {
+        value = host->ctx.mmio_value;
+    }
     if (getenv("RV32_JIT_MMIOTRACE") != NULL) {
         (void)fprintf(stderr, "MMIO addr=0x%08x size=%u store=%llu value=0x%llx\n",
                       address, size, (unsigned long long)is_store,

@@ -47,7 +47,11 @@
 #define RV32_CTX_STORE_ADDR 272u
 #define RV32_CTX_LOOP_BUDGET 280u
 #define RV32_CTX_HIGH_BIAS 288u
-#define RV32_CTX_TLB 296u
+#define RV32_CTX_MMIO_VALUE 296u
+#define RV32_CTX_MMIO_ADDR 304u
+#define RV32_CTX_MMIO_SIZE 308u
+#define RV32_CTX_MMIO_STORE 312u
+#define RV32_CTX_TLB 320u
 #define RV32_CTX_TLB_ENTRIES 256u
 #define RV32_CTX_TLB_MASK 255u
 #define RV32_CTX_TLB_SHIFT 4u
@@ -84,6 +88,11 @@ typedef struct Rv32JitContext {
     uint32_t loop_budget;
     uint32_t reserved_budget;
     uint64_t high_bias;
+    uint64_t mmio_value;
+    uint32_t mmio_addr;
+    uint32_t mmio_size;
+    uint32_t mmio_store;
+    uint32_t reserved_mmio;
     uint8_t tlb_data[RV32_CTX_TLB_BYTES];
 } Rv32JitContext;
 
