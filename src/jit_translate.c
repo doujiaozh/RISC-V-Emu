@@ -253,7 +253,9 @@ static void emit_inline_mmio(Rv32BlockState *state, int vaddr_reg, int is_store,
                           (int32_t)RV32_CTX_MMIO_CB);
     rv32_emit_call_reg(emit, RV32_HOST_RAX);
     rv32_emit_add_rsp_imm32(emit, 56u);
-    rv32_emit_mov_r32_r32(emit, dest_reg, RV32_HOST_RAX);
+    if (dest_reg >= 0) {
+        rv32_emit_mov_r32_r32(emit, dest_reg, RV32_HOST_RAX);
+    }
 
     label_bind(state, done_label);
     (void)guest_pc;
@@ -761,40 +763,24 @@ static int emit_branch(Rv32BlockState *state, uint32_t pc, uint32_t executed,
         }
     }
 
-    if (target == state->start_pc && state->loop_head_label >= 0 &&
-        state->is_loop == 0 && state->loop_allowed != 0 && state->uses_system == 0) {
-        {
-            uint32_t unused_self_spin = 0u;
+    if (target >= state->start_pc && target < pc && state->is_loop == 0 &&
+        state->loop_allowed != 0 && state->uses_system == 0 &&
+        state->loop_head_label >= 0) {
+        uint32_t slot = (target - state->start_pc) / 4u;
 
-            (void)unused_self_spin;
+        if (slot < state->count && slot < RV32_JIT_BLOCK_MAX_INSNS) {
+            state->is_loop = 1;
+            state->loop_condition = condition;
+            state->loop_back_pc = target;
+            state->loop_insns = state->count + 1u;
             emit_load_gpr(emit, RV32_TMP_A, rs1);
             emit_load_gpr(emit, RV32_TMP_B, rs2);
-            rv32_emit_mov_r32_imm32(emit, RV32_HOST_R10, target);
-            rv32_emit_mov_r32_imm32(emit, RV32_HOST_R11, fallthrough);
             rv32_emit_cmp_r32_r32(emit, RV32_TMP_A, RV32_TMP_B);
-            rv32_emit_cmovcc_r32(emit, condition, RV32_HOST_R11, RV32_HOST_R10);
-            rv32_emit_mov_mem_r32(emit, RV32_CTX_HOST, (int32_t)RV32_CTX_PC,
-                                  RV32_HOST_R11);
-            rv32_emit_add_mem_imm32_64(emit, RV32_CTX_HOST,
-                                       (int32_t)RV32_CTX_INSTRUCTIONS, executed);
+            label_jump_if(state, condition, state->insn_label[slot]);
+            emit_pc_advance(emit, fallthrough, executed);
             state->terminated = 1;
             return 1;
         }
-    }
-
-    if (target == state->start_pc && state->loop_head_label >= 0 &&
-        state->is_loop == 0 && state->loop_allowed != 0 && state->uses_system == 0) {
-        state->is_loop = 1;
-        state->loop_condition = condition;
-        state->loop_back_pc = pc;
-        state->loop_insns = state->count + 1u;
-        emit_load_gpr(emit, RV32_TMP_A, rs1);
-        emit_load_gpr(emit, RV32_TMP_B, rs2);
-        rv32_emit_cmp_r32_r32(emit, RV32_TMP_A, RV32_TMP_B);
-        label_jump_if(state, condition, state->loop_head_label);
-        emit_pc_advance(emit, fallthrough, executed);
-        state->terminated = 1;
-        return 1;
     }
 
     emit_load_gpr(emit, RV32_TMP_A, rs1);
@@ -1032,6 +1018,8 @@ int rv32_jit_translate_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_p
         }
         if (count < RV32_JIT_BLOCK_MAX_INSNS) {
             state->insn_offset[count] = (uint32_t)state->emit.length;
+            state->insn_label[count] = label_new(state);
+            label_bind(state, state->insn_label[count]);
         }
 
         rd = (instruction >> 7) & UINT32_C(0x1f);

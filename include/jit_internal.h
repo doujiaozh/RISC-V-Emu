@@ -146,6 +146,7 @@ typedef struct {
     uint32_t resume_pc;
     uint32_t count;
     uint32_t insn_offset[RV32_JIT_BLOCK_MAX_INSNS];
+    int insn_label[RV32_JIT_BLOCK_MAX_INSNS];
     Rv32Label labels[RV32_MAX_LABELS];
     int label_count;
     int terminated;
