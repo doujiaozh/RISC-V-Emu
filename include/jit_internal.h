@@ -14,7 +14,7 @@
 #define RV32_ABI_ARG2 8
 #define RV32_ABI_ARG3 9
 #define RV32_ABI_STACK_ARG 32
-#define RV32_ABI_SHADOW 32
+#define RV32_ABI_FRAME 56
 #else
 #define RV32_CTX_ARG 7
 #define RV32_ABI_ARG0 7
@@ -22,7 +22,7 @@
 #define RV32_ABI_ARG2 2
 #define RV32_ABI_ARG3 1
 #define RV32_ABI_STACK_ARG 0
-#define RV32_ABI_SHADOW 0
+#define RV32_ABI_FRAME 56
 #endif
 #define RV32_CACHE_LINE 64u
 
