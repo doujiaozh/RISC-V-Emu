@@ -232,9 +232,6 @@ int rv32_jit_host_step(Rv32JitHost *host, Rv32Status *status)
              block_index += 1u) {
             const Rv32JitBlock *block = &host->jit.blocks[block_index];
 
-            if (block->code_offset == host->active_code_offset) {
-                continue;
-            }
             if (store_addr >= block->guest_start && store_addr < block->guest_end) {
                 matched = 1;
                 break;
