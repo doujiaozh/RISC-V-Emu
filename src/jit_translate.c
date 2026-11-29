@@ -765,7 +765,7 @@ static int emit_branch(Rv32BlockState *state, uint32_t pc, uint32_t executed,
 
     if (target >= state->start_pc && target < pc && state->is_loop == 0 &&
         state->loop_allowed != 0 && state->uses_system == 0 &&
-        state->loop_head_label >= 0) {
+        state->loop_head_label >= 0 && state->saw_store == 0) {
         uint32_t slot = (target - state->start_pc) / 4u;
 
         if (slot < state->count && slot < RV32_JIT_BLOCK_MAX_INSNS) {
@@ -1094,6 +1094,8 @@ int rv32_jit_translate_block(Rv32Jit *jit, Rv32JitContext *ctx, uint32_t guest_p
         }
         case RV32_RK_STORE: {
             uint32_t base = 0u;
+
+            state->saw_store = 1;
             int size = 0;
             uint32_t address = 0u;
 
