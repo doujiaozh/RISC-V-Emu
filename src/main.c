@@ -315,7 +315,11 @@ int main(int argc, char **argv)
     }
 
     if (use_jit != 0) {
-        (void)rv32_cpu_enable_jit(&cpu);
+        if (rv32_cpu_enable_jit(&cpu) != 0) {
+            (void)fprintf(stderr, "rv32emu: jit unavailable: %s\n",
+                          cpu.error[0] != '\0' ? cpu.error : "code cache allocation failed");
+            return 2;
+        }
     }
 
     while (!cpu.halted) {

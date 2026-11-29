@@ -11,6 +11,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <errno.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -69,7 +70,8 @@ int rv32_jit_init(Rv32Jit *jit)
                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
         if (mapped == MAP_FAILED) {
-            (void)snprintf(jit->message, sizeof(jit->message), "mmap failed");
+            (void)snprintf(jit->message, sizeof(jit->message),
+                           "mmap failed with errno %d", errno);
             jit->failed = 1;
             return -1;
         }
