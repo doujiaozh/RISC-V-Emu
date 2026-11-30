@@ -10,6 +10,7 @@ CASES = (
     ("isa", b"ISA PASS\n", 0),
     ("full", b"RV32I FULL PASS\n", 0),
     ("m_ext", b"M EXT PASS\n", 0),
+    ("zlang_m_ext", b"ZLANG M EXT PASS\n", 0),
     ("a_ext", b"A EXT PASS\n", 0),
     ("priv", b"PRIV PASS\n", 0),
     ("uart", b"UART OK\n", 0),
