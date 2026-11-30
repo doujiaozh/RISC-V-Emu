@@ -23,8 +23,7 @@ jobs:
       - name: build
         run: make
       - name: run emulator tests
-        env:
-          PATH: ${{ github.workspace }}/toolchain/bin:${{ env.PATH }}
         run: |
+          echo "${{ github.workspace }}/toolchain/bin" >> "$GITHUB_PATH"
           python3 tests/build.py
           python3 tests/run_tests.py
