@@ -28,11 +28,65 @@ MODE_TIMEOUT = {
     "jit": 20,
 }
 
+# The fixed-point servo firmware prints a ~4.7 KB CSV trace, so its reference
+# output is kept in a file instead of a literal.  Interpreter and JIT must
+# both reproduce it byte for byte; a passing run only echoes the PID summary.
+PID_CASE = "pid_control"
+PID_EXPECTED = ROOT / "tests" / "expected" / "pid_control_stdout.txt"
+PID_MODE_TIMEOUT = {"interp": 120, "jit": 300}
+
 
 def run(binary, *extra, timeout=30):
     command = [str(EXE), *extra, str(binary)]
     return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           timeout=timeout)
+
+
+def summarize_pid_output(stdout):
+    """Return the PID_SUMMARY line, or the tail of the trace when missing."""
+    for line in stdout.splitlines():
+        if line.startswith(b"PID_SUMMARY"):
+            return line.decode()
+    return stdout.splitlines()[-1].decode(errors="replace") if stdout else "<empty>"
+
+
+def check_pid_case(failures):
+    """Compare the servo firmware against the reference C build in both modes."""
+    if not PID_EXPECTED.exists():
+        print(f"FAIL pid_control: missing reference {PID_EXPECTED}")
+        return failures + 1
+    expected = PID_EXPECTED.read_bytes()
+    binary = ROOT / "tests" / "bin" / f"{PID_CASE}.bin"
+    for mode, flags in MODES:
+        label = f"{mode}/{PID_CASE}"
+        if not binary.exists():
+            print(f"FAIL {label}: missing binary {binary}")
+            failures += 1
+            continue
+        try:
+            completed = run(binary, *flags, timeout=PID_MODE_TIMEOUT[mode])
+        except subprocess.TimeoutExpired:
+            print(f"FAIL {label}: timeout")
+            failures += 1
+            continue
+        if completed.returncode != 0 or completed.stdout != expected:
+            print(f"FAIL {label}")
+            print(f"  exit: {completed.returncode}")
+            print(f"  bytes: {len(completed.stdout)} of {len(expected)}")
+            got = completed.stdout.splitlines()
+            want = expected.splitlines()
+            for index, line in enumerate(want):
+                actual = got[index] if index < len(got) else b"<missing>"
+                if actual != line:
+                    print(f"  first mismatch line {index + 1}:")
+                    print(f"    expected {line!r}")
+                    print(f"    actual   {actual!r}")
+                    break
+            failures += 1
+        else:
+            print(f"PASS {label}: {len(completed.stdout)} bytes identical "
+                  f"({summarize_pid_output(completed.stdout)})")
+    return failures
 
 
 def main():
@@ -63,6 +117,8 @@ def main():
                 failures += 1
             else:
                 print(f"PASS {label}: {completed.stdout.decode(errors='replace').strip()}")
+
+    failures = check_pid_case(failures)
 
     hello = ROOT / "tests" / "bin" / "hello.bin"
     guarded = run(hello, "--max-steps", "1")

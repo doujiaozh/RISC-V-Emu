@@ -16,8 +16,9 @@
 static void print_usage(const char *program)
 {
     (void)fprintf(stderr,
-                  "usage: %s [--trace] [--stats] [--boot ADDR] [--disk FILE] "
-                  "[--input FILE] [--max-steps N] <program.bin>\n",
+                  "usage: %s [--trace] [--trace-log FILE] [--trace-skip N] "
+                  "[--trace-count N] [--trace-regs] [--stats] [--boot ADDR] "
+                  "[--disk FILE] [--input FILE] [--max-steps N] <program.bin>\n",
                   program);
 }
 
@@ -152,13 +153,19 @@ int main(int argc, char **argv)
     const char *path = NULL;
     const char *disk_path = NULL;
     const char *input_path = NULL;
+    const char *trace_log_path = NULL;
     uint64_t max_steps = RV32I_MAX_STEPS_DEFAULT;
+    uint64_t trace_skip = 0u;
+    uint64_t trace_count = 0u;
+    uint64_t trace_logged = 0u;
+    FILE *trace_log = NULL;
     uint32_t boot_address = RV32I_PROGRAM_BASE;
     uint32_t watch_address = 0u;
     uint32_t probe_address = 0u;
     uint64_t probe_step = 0u;
     int boot_address_set = 0;
     int trace = 0;
+    int trace_regs = 0;
     int stats = 0;
     int interactive = 0;
     int use_jit = 0;
@@ -166,7 +173,7 @@ int main(int argc, char **argv)
     uint8_t *image;
     size_t image_length = 0u;
     Rv32Cpu cpu;
-    Rv32Status status;
+    Rv32Status status = RV32_STATUS_OK;
     int result;
 
 #ifdef _WIN32
@@ -177,6 +184,26 @@ int main(int argc, char **argv)
     for (index = 1; index < argc; index += 1) {
         if (strcmp(argv[index], "--trace") == 0) {
             trace = 1;
+        } else if (strcmp(argv[index], "--trace-log") == 0) {
+            if (index + 1 >= argc) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            trace_log_path = argv[index + 1];
+            index += 1;
+        } else if (strcmp(argv[index], "--trace-skip") == 0) {            if (index + 1 >= argc || !parse_u64(argv[index + 1], &trace_skip)) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            index += 1;
+        } else if (strcmp(argv[index], "--trace-count") == 0) {
+            if (index + 1 >= argc || !parse_u64(argv[index + 1], &trace_count)) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            index += 1;
+        } else if (strcmp(argv[index], "--trace-regs") == 0) {
+            trace_regs = 1;
         } else if (strcmp(argv[index], "--stats") == 0) {
             stats = 1;
         } else if (strcmp(argv[index], "--interactive") == 0) {
@@ -314,6 +341,17 @@ int main(int argc, char **argv)
         cpu.uart_input_offset = 0u;
     }
 
+    if (trace_log_path != NULL) {
+        trace_log = fopen(trace_log_path, "wb");
+
+        if (trace_log == NULL) {
+            (void)fprintf(stderr, "rv32emu: cannot open trace log %s\n",
+                          trace_log_path);
+            rv32_cpu_destroy(&cpu);
+            return 2;
+        }
+    }
+
     if (use_jit != 0) {
         if (rv32_cpu_enable_jit(&cpu) != 0) {
             (void)fprintf(stderr, "rv32emu: jit unavailable: %s\n",
@@ -323,6 +361,8 @@ int main(int argc, char **argv)
     }
 
     while (!cpu.halted) {
+        uint32_t step_pc = cpu.pc;
+
         if (interactive) {
             poll_console_input(&cpu);
         }
@@ -341,6 +381,29 @@ int main(int argc, char **argv)
             status = RV32_STATUS_FAULT;
             break;
         }
+        if (trace_log != NULL && cpu.instructions > trace_skip) {
+            unsigned reg;
+
+            if (trace_count == 0u || trace_logged < trace_count) {
+                (void)fprintf(trace_log, "%08" PRIx32, step_pc);
+                if (trace_regs != 0) {
+                    for (reg = 0u; reg < RV32I_REG_COUNT; reg += 1u) {
+                        (void)fprintf(trace_log, " %08" PRIx32, cpu.x[reg]);
+                    }
+                }
+                (void)fputc('\n', trace_log);
+                trace_logged += 1u;
+            }
+            if (trace_count != 0u && trace_logged >= trace_count) {
+                (void)fclose(trace_log);
+                trace_log = NULL;
+            }
+        }
+    }
+
+    if (trace_log != NULL) {
+        (void)fclose(trace_log);
+        trace_log = NULL;
     }
 
     if (status == RV32_STATUS_HALT) {

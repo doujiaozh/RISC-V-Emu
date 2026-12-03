@@ -334,6 +334,10 @@ make
 | 选项 | 说明 |
 | --- | --- |
 | `--trace` | 记录最近执行的 64 条指令地址与特权级 |
+| `--trace-log FILE` | 把执行的指令地址逐条写入文件（`%08x` 一行） |
+| `--trace-skip N` | 从第 N 条指令开始记录 |
+| `--trace-count N` | 最多记录 N 条，0 表示不限 |
+| `--trace-regs` | trace 每行追加 32 个通用寄存器（便于做执行流动画） |
 | `--stats` | 输出指令数、PC、特权级、陷阱次数与退出码 |
 | `--boot ADDR` | 指定加载地址与初始 PC |
 | `--disk FILE` | 加载磁盘镜像到 0x90000000 |
@@ -363,6 +367,11 @@ python tests\run_tests.py
 - `timer.bin`: 验证 mtime 递增、mtimecmp、mie、mip、定时器中断与 mcause
 - `sv32.bin`: 验证两级页表、4 KiB 页、非恒等虚拟取指、虚拟地址读写、A/D 位更新与加载缺页异常
 - `char.bin`: 使用单字符系统调用输出 `RV`
+- `pid_control.bin`: LithoSim 伺服固件（`..\LithoSim\embedded`）交叉编译出的裸机
+  汇编用例，跑 10000 个 4 µs 伺服周期；解释器与 JIT 的输出都必须与
+  `tests/expected/pid_control_stdout.txt`（宿主机构建的 C 版本输出）**逐字节**一致，
+  其中 `PID_SUMMARY` 给最大误差、RMS 误差与整段轨迹的 FNV-1a 校验和。该用例
+  由 `..\LithoSim\embedded\build.ps1` 自动安装
 - 最大指令数保护
 
 xv6 引导验证:
